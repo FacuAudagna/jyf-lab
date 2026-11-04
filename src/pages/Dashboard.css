@@ -23,10 +23,23 @@
 .sidebar-brand {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 12px;
   padding: 0 8px 28px;
   border-bottom: 1px solid rgba(255,255,255,0.07);
   margin-bottom: 24px;
+}
+
+.sidebar-brand-logo {
+  width: 120px;
+  height: auto;
+  object-fit: contain;
+}
+
+.sidebar-close,
+.menu-toggle,
+.sidebar-backdrop {
+  display: none;
 }
 
 .sidebar-logo {
@@ -70,7 +83,12 @@
   margin-bottom: 8px;
 }
 
+.nav-section-spaced {
+  margin-top: 16px;
+}
+
 .nav-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -99,6 +117,22 @@
   background: var(--accent-bg);
   color: var(--jyf-pink-bright);
   border: 1px solid var(--border);
+}
+
+.nav-alert-badge {
+  margin-left: auto;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.2);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  color: #fca5a5;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .sidebar-footer {
@@ -145,6 +179,14 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 16px;
+}
+
+.topbar-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
 }
 
 .topbar-title {
@@ -249,35 +291,266 @@
   letter-spacing: -0.5px;
 }
 
-/* ─── Welcome Banner ─── */
-.welcome-banner {
-  background: linear-gradient(135deg, rgba(74, 61, 142, 0.2) 0%, rgba(219, 57, 168, 0.15) 100%);
-  border: 1px solid rgba(243, 106, 211, 0.25);
-  border-radius: 20px;
-  padding: 28px 32px;
-  position: relative;
+.stat-hint {
+  font-size: 11px;
+  color: #475569;
+  margin-top: 2px;
+}
+
+/* ─── Paneles del Dashboard ─── */
+.dashboard-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 1100px) {
+  .dashboard-columns { grid-template-columns: 1fr; }
+}
+
+.dashboard-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.dashboard-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.dashboard-panel-header h3 {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-h);
+}
+
+.dashboard-empty {
+  padding: 28px 18px;
+  color: #64748b;
+  font-size: 14px;
+  text-align: center;
+}
+
+.dashboard-more {
+  padding: 12px 18px;
+  font-size: 12px;
+  color: #64748b;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.dashboard-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.dashboard-link:hover {
+  color: var(--jyf-pink-bright);
+}
+
+.status-bars {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.status-bar-row {
+  display: grid;
+  grid-template-columns: 120px 1fr 32px;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.status-bar-label {
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.status-bar-track {
+  height: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 999px;
   overflow: hidden;
 }
 
-.welcome-banner h3 {
-  font-size: 20px;
+.status-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  min-width: 2px;
+}
+
+.status-bar-value {
+  color: #ffffff;
   font-weight: 700;
-  color: var(--text-h);
-  margin-bottom: 8px;
+  text-align: right;
 }
 
-.welcome-banner p {
-  font-size: 14px;
-  color: #94a3b8;
+/* ─── Tablet horizontal (Galaxy Tab A11 ≈ 1006×601): menú lateral como riel de íconos ─── */
+@media (min-width: 721px) and (max-width: 1100px) {
+  .dashboard-sidebar {
+    width: 92px;
+    padding: 14px 8px;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  .sidebar-brand {
+    padding: 0 0 12px;
+    margin-bottom: 12px;
+  }
+
+  .sidebar-brand-logo { width: 44px; }
+
+  .sidebar-nav { gap: 2px; }
+
+  .sidebar-footer {
+    padding-top: 10px;
+    margin-top: 10px;
+  }
+
+  .nav-section-label { display: none; }
+
+  .nav-section-spaced {
+    display: block;
+    height: 1px;
+    margin: 8px 6px;
+    padding: 0;
+    overflow: hidden;
+    color: transparent;
+    background: rgba(255,255,255,0.07);
+  }
+
+  .nav-item,
+  .logout-btn {
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    min-height: 50px;
+    padding: 6px 4px;
+    font-size: 11px;
+    text-align: center;
+    line-height: 1.2;
+  }
+
+  .nav-item svg,
+  .logout-btn svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .nav-alert-badge {
+    position: absolute;
+    top: 4px;
+    right: 10px;
+    margin: 0;
+    min-width: 18px;
+    height: 18px;
+    font-size: 10px;
+  }
+
+  .dashboard-main {
+    padding: 20px;
+    gap: 20px;
+  }
 }
 
-.banner-decoration {
-  position: absolute;
-  right: -40px;
-  top: -40px;
-  width: 180px;
-  height: 180px;
-  background: rgba(219, 57, 168, 0.15);
-  border-radius: 50%;
-  filter: blur(40px);
+/* ─── Tablet vertical (Galaxy Tab A11 ≈ 601×1006): menú lateral desplegable ─── */
+@media (max-width: 720px) {
+  .dashboard-sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 270px;
+    z-index: 900;
+    overflow-y: auto;
+    background: linear-gradient(rgba(255,255,255,0.03), rgba(255,255,255,0.03)), var(--bg);
+    transform: translateX(-100%);
+    transition: transform 0.25s ease;
+  }
+
+  .sidebar-open .dashboard-sidebar {
+    transform: translateX(0);
+    box-shadow: 12px 0 40px rgba(0, 0, 0, 0.5);
+  }
+
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 800;
+    background: rgba(15, 23, 42, 0.7);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s ease;
+  }
+
+  .sidebar-open .sidebar-backdrop {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .sidebar-brand {
+    justify-content: space-between;
+    padding: 0 4px 20px;
+    margin-bottom: 18px;
+  }
+
+  .sidebar-brand-logo { width: 100px; }
+
+  .sidebar-close,
+  .menu-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+    border-radius: 12px;
+    border: 1px solid rgba(255,255,255,0.12);
+    background: rgba(255,255,255,0.05);
+    color: #cbd5e1;
+    cursor: pointer;
+  }
+
+  .menu-toggle { position: relative; }
+
+  .menu-toggle-dot {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #ef4444;
+    box-shadow: 0 0 0 2px var(--bg);
+  }
+
+  .nav-item,
+  .logout-btn {
+    min-height: 48px;
+    font-size: 15px;
+  }
+
+  .dashboard-main {
+    padding: 16px;
+    gap: 18px;
+  }
+
+  .topbar-title { font-size: 20px; }
+  .topbar-subtitle { font-size: 13px; }
+  .topbar-user-info { display: none; }
+
+  .stat-card { padding: 16px; gap: 12px; }
+  .stat-value { font-size: 22px; }
+
+  .status-bar-row { grid-template-columns: 96px 1fr 28px; }
 }

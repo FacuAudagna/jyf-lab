@@ -2,14 +2,14 @@ const express = require('express');
 const router = express.Router();
 const pool = require('../db/pool');
 const verifyToken = require('../middleware/verifyToken');
+const requireAdmin = require('../middleware/requireAdmin');
 
-// Middleware para verificar si el usuario es administrador
-const requireAdmin = (req, res, next) => {
-  if (req.user.role !== 'admin') {
-    return res.status(403).json({ error: 'Acceso denegado. Se requiere rol de administrador.' });
+router.param('id', (req, res, next, id) => {
+  if (!/^\d+$/.test(id)) {
+    return res.status(404).json({ error: 'Usuario no encontrado.' });
   }
   next();
-};
+});
 
 // GET /api/users - Obtener todos los usuarios
 router.get('/', verifyToken, requireAdmin, async (req, res) => {
@@ -35,7 +35,7 @@ router.put('/:id/role', verifyToken, requireAdmin, async (req, res) => {
 
   try {
     // Evitar que un admin se quite el rol a sí mismo por error
-    if (parseInt(id) === req.user.userId && role !== 'admin') {
+    if (parseInt(id) === req.user.id && role !== 'admin') {
       return res.status(400).json({ error: 'No puedes quitarte el rol de administrador a ti mismo.' });
     }
 
@@ -52,6 +52,37 @@ router.put('/:id/role', verifyToken, requireAdmin, async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error interno del servidor al actualizar rol' });
+  }
+});
+
+// PATCH /api/users/:id/status - Habilitar o deshabilitar el acceso de un usuario
+router.patch('/:id/status', verifyToken, requireAdmin, async (req, res) => {
+  const { id } = req.params;
+  const { is_active } = req.body;
+
+  if (typeof is_active !== 'boolean') {
+    return res.status(400).json({ error: 'El estado indicado no es válido.' });
+  }
+  if (parseInt(id) === req.user.id && !is_active) {
+    return res.status(400).json({ error: 'No podés deshabilitar tu propia cuenta.' });
+  }
+
+  try {
+    const result = await pool.query(
+      'UPDATE users SET is_active = $1 WHERE id_user = $2 RETURNING id_user, username, is_active',
+      [is_active, id]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Usuario no encontrado.' });
+    }
+    const user = result.rows[0];
+    res.json({
+      message: `Usuario "${user.username}" ${is_active ? 'habilitado' : 'deshabilitado'} correctamente.`,
+      user
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error interno del servidor al actualizar el estado del usuario.' });
   }
 });
 

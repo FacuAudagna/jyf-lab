@@ -102,6 +102,11 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ error: 'Credenciales inválidas' });
     }
 
+    // Después de validar la contraseña, para no revelar el estado de cuentas ajenas
+    if (user.is_active === false) {
+      return res.status(403).json({ error: 'Tu cuenta está deshabilitada. Contactá a un administrador.' });
+    }
+
     const token = jwt.sign(
       { id: user.id_user, email: user.email, role: user.role },
       process.env.JWT_SECRET,
@@ -117,7 +122,7 @@ router.post('/login', async (req, res) => {
 
     res.json({
       user: {
-        id: user.id_user,
+        id_user: user.id_user,
         username: user.username,
         email: user.email,
         role: user.role

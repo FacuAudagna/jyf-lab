@@ -6,6 +6,9 @@ import Dashboard from './pages/Dashboard';
 import VerifyEmail from './pages/VerifyEmail';
 import ResetPassword from './pages/ResetPassword';
 import InDevelopment from './pages/InDevelopment';
+import Insumos from './pages/Insumos';
+import Pedidos from './pages/Pedidos';
+import Productos from './pages/Productos';
 import Users from './pages/Users';
 import ProtectedRoute from './components/ProtectedRoute';
 import './index.css';
@@ -20,17 +23,20 @@ function App() {
           <Route path="/register" element={<Register />} />
           <Route path="/verify-email" element={<VerifyEmail />} />
           <Route path="/reset-password" element={<ResetPassword />} />
-          
+
           {/* Rutas protegidas */}
           <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
-          <Route path="/usuarios" element={<ProtectedRoute><Users /></ProtectedRoute>} />
-          
+          <Route path="/usuarios" element={<ProtectedRoute allowedRoles={['admin']}><Users /></ProtectedRoute>} />
+
+          {/* Módulos de Operación y Catálogo */}
+          <Route path="/pedidos" element={<ProtectedRoute><Pedidos /></ProtectedRoute>} />
+          <Route path="/productos" element={<ProtectedRoute><Productos /></ProtectedRoute>} />
+          <Route path="/insumos" element={<ProtectedRoute><Insumos /></ProtectedRoute>} />
+
           {/* Módulos en desarrollo */}
           <Route path="/clientes" element={<ProtectedRoute><InDevelopment title="Clientes" /></ProtectedRoute>} />
-          <Route path="/pedidos" element={<ProtectedRoute><InDevelopment title="Pedidos" /></ProtectedRoute>} />
-          <Route path="/insumos" element={<ProtectedRoute><InDevelopment title="Insumos" /></ProtectedRoute>} />
           <Route path="/disenos" element={<ProtectedRoute><InDevelopment title="Diseños" /></ProtectedRoute>} />
-          
+
           {/* Redirigir cualquier otra ruta */}
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>

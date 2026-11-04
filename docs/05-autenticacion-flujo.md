@@ -32,6 +32,12 @@ Este documento explica cómo funciona el sistema de autenticación de JYF Lab, q
 5. **Seguridad**: El JWT se envía en una **cookie HTTP-Only**. Esto significa que JavaScript del lado del cliente no puede leer la cookie (previniendo ataques XSS). Se configura con `sameSite: 'strict'`.
 6. El frontend actualiza el estado global usando `AuthContext`.
 
+## 3.1. Expiración de la Sesión (Interceptor Global de Axios)
+1. `AuthContext.jsx` registra un interceptor de respuestas (`axios.interceptors.response.use`) que revisa todas las peticiones de la aplicación.
+2. Si una petición devuelve `401 Unauthorized` mientras hay un usuario logueado, el interceptor limpia la sesión (`setUser(null)`), marca `sessionExpired` y redirige a `/login`.
+3. La pantalla de login muestra el aviso "Tu sesión caducó. Ingresá nuevamente para continuar." hasta que el usuario vuelve a iniciar sesión.
+4. Los 401 de `/api/auth/login` (credenciales inválidas) y `/api/auth/me` (chequeo inicial sin sesión) se ignoran, porque son respuestas esperadas y no una sesión caducada.
+
 ## 4. Recuperación de Contraseña
 1. En la pantalla de login, el usuario hace clic en "¿Olvidaste tu contraseña?".
 2. Ingresa su email. El frontend muestra la vista `forgot-sent`.

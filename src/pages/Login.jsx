@@ -17,7 +17,7 @@ const Login = () => {
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   
-  const { login, user } = useAuth();
+  const { login, user, sessionExpired, clearSessionExpired } = useAuth();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -26,7 +26,8 @@ const Login = () => {
 
   useEffect(() => {
     setError('');
-  }, [view]);
+    if (view !== 'login') clearSessionExpired();
+  }, [view, clearSessionExpired]);
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -52,7 +53,7 @@ const Login = () => {
       await axios.post('/api/auth/forgot-password', { email });
       setSentEmail(email);
       setView('forgot-sent');
-    } catch (err) {
+    } catch {
       setError('Ocurrió un error al procesar tu solicitud.');
     } finally {
       setIsSubmitting(false);
@@ -107,6 +108,11 @@ const Login = () => {
           </p>
         </div>
 
+        {sessionExpired && view === 'login' && !error && (
+          <div className="session-expired-message">
+            Tu sesión caducó. Ingresá nuevamente para continuar.
+          </div>
+        )}
         {error && <div className="error-message">{error}</div>}
 
         <form className="login-form" onSubmit={view === 'login' ? handleLogin : handleForgotPassword}>
