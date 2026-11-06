@@ -9,18 +9,11 @@ import usePagination from '../hooks/usePagination';
 import useFlash from '../hooks/useFlash';
 import { useAuth } from '../context/AuthContext';
 import { formatMoney, formatQty, formatDateTime } from '../utils/format';
+import { movementLabel, MOVEMENT_HINTS } from '../utils/stockLabels';
 
 const PAGE_SIZE = 10;
 // Por debajo de este largo el motivo del ajuste se advierte como insuficiente (no se bloquea)
 const RECOMMENDED_REASON_LENGTH = 10;
-
-const MOVEMENT_LABELS = {
-  alta: { text: 'Stock inicial', className: 'pill-info' },
-  carga: { text: 'Carga', className: 'pill-active' },
-  ajuste: { text: 'Ajuste', className: 'pill-warning' },
-  consumo: { text: 'Consumo', className: 'pill-danger' },
-  reintegro: { text: 'Reintegro', className: 'pill-admin' }
-};
 
 const EMPTY_FORM = {
   id_product: '',
@@ -46,6 +39,22 @@ const StockBadge = ({ product }) => {
     return <span className="badge-stock-warning"><AlertTriangle size={14} /> {formatQty(stock)} {unit} (Bajo)</span>;
   }
   return <span className="badge-stock-ok"><CheckCircle2 size={14} /> {formatQty(stock)} {unit}</span>;
+};
+
+// Unidades comprometidas en pedidos que explican el saldo neto
+const AllocationNote = ({ product }) => {
+  const pending = parseFloat(product.pending_total || 0);
+  const backed = parseFloat(product.backed_total || 0);
+  const conserved = parseFloat(product.conserved_total || 0);
+  if (!pending && !backed && !conserved) return null;
+  const unit = product.unit_of_measurement || 'unid.';
+  return (
+    <div className="cell-subtitle allocation-note">
+      {pending > 0 && <div style={{ color: '#fca5a5' }}>Faltante de pedidos: {formatQty(pending)} {unit}</div>}
+      {backed > 0 && <div>Afectadas a pedidos: {formatQty(backed)} {unit}</div>}
+      {conserved > 0 && <div>Conservadas para pedidos: {formatQty(conserved)} {unit}</div>}
+    </div>
+  );
 };
 
 const Productos = () => {
@@ -119,7 +128,7 @@ const Productos = () => {
     }
     if (stockMode === 'ajuste') {
       if (isNaN(value) || value < 0) {
-        setStockError('Ingresá el stock contado (cero o más).');
+        setStockError('Ingresá las unidades libres contadas (cero o más).');
         return;
       }
     }
@@ -129,7 +138,7 @@ const Productos = () => {
     try {
       const payload = stockMode === 'carga'
         ? { add_quantity: value, reason: stockReason }
-        : { current_stock: value, reason: stockReason };
+        : { counted_free: value, reason: stockReason };
       const res = await axios.patch(`/api/products/${stockProduct.id_product}/stock`, payload);
       showFlash('success', res.data.message);
       setStockProduct(null);
@@ -227,8 +236,27 @@ const Productos = () => {
 
   const updateField = (field) => (e) => setFormData({ ...formData, [field]: e.target.value });
   const reasonShort = stockReason.trim().length < RECOMMENDED_REASON_LENGTH;
+  // Conteo: saldo neto objetivo = libres contadas - faltantes pendientes (F - P)
+  const pendingOfProduct = stockProduct ? parseFloat(stockProduct.pending_total || 0) : 0;
+  const balanceOfProduct = stockProduct ? parseFloat(stockProduct.current_stock) : 0;
+  const expectedFree = Math.max(balanceOfProduct + pendingOfProduct, 0);
+  const typedValue = parseFloat(stockValue);
   const countMatches = stockProduct && stockMode === 'ajuste' && stockValue !== ''
-    && Math.round(parseFloat(stockValue) * 100) === Math.round(parseFloat(stockProduct.current_stock) * 100);
+    && Math.round(typedValue * 100) === Math.round(expectedFree * 100);
+  let stockPreview = '';
+  if (stockProduct && stockValue !== '' && !isNaN(typedValue) && typedValue >= 0) {
+    const unit = stockProduct.unit_of_measurement;
+    if (stockMode === 'carga' && typedValue > 0) {
+      const covers = Math.min(typedValue, pendingOfProduct);
+      stockPreview = `Saldo neto resultante: ${formatQty(balanceOfProduct + typedValue)} ${unit}.`
+        + (covers > 0 ? ` Respalda ${formatQty(covers)} ${unit} de faltantes de pedidos.` : '');
+    } else if (stockMode === 'ajuste') {
+      const covers = Math.min(typedValue, pendingOfProduct);
+      stockPreview = `Saldo neto resultante: ${formatQty(typedValue - pendingOfProduct)} ${unit}`
+        + (pendingOfProduct > 0 ? ` (${formatQty(typedValue)} libres − ${formatQty(pendingOfProduct)} comprometidas sin cobertura).` : '.')
+        + (covers > 0 ? ` Respalda ${formatQty(covers)} ${unit} de faltantes.` : '');
+    }
+  }
 
   return (
     <Layout title="Catálogo de Productos" subtitle="Productos terminados: precios de venta y existencias en taller">
@@ -276,7 +304,7 @@ const Productos = () => {
                 <th>Producto</th>
                 <th>Unidad</th>
                 <th className="col-right">Precio Unit. Venta</th>
-                <th>Stock Actual</th>
+                <th>Saldo Neto</th>
                 <th>Stock Mínimo</th>
                 <th>Estado</th>
                 <th className="col-right">Acciones</th>
@@ -303,7 +331,10 @@ const Productos = () => {
                     </td>
                     <td data-label="Unidad">{p.unit_of_measurement || 'unid.'}</td>
                     <td data-label="Precio Unit. Venta" className="col-right nowrap cell-title">{formatMoney(p.price)}</td>
-                    <td data-label="Stock Actual"><StockBadge product={p} /></td>
+                    <td data-label="Saldo Neto">
+                      <StockBadge product={p} />
+                      <AllocationNote product={p} />
+                    </td>
                     <td data-label="Stock Mínimo" className="nowrap">{formatQty(p.minimum_stock)} {p.unit_of_measurement}</td>
                     <td data-label="Estado">
                       <span className={`pill ${p.is_active ? 'pill-active' : 'pill-inactive'}`}>
@@ -360,8 +391,14 @@ const Productos = () => {
                 <div className="modal-body">
                   <AlertMessage type="error">{stockError}</AlertMessage>
                   <p>
-                    Stock actual: <strong>{formatQty(stockProduct.current_stock)} {stockProduct.unit_of_measurement}</strong>
+                    Saldo disponible neto: <strong>{formatQty(stockProduct.current_stock)} {stockProduct.unit_of_measurement}</strong>
                   </p>
+                  {pendingOfProduct > 0 && (
+                    <AlertMessage type="info">
+                      Hay {formatQty(pendingOfProduct)} {stockProduct.unit_of_measurement} comprometidas en pedidos sin cobertura (faltantes).
+                      Las unidades que ingreses las respaldarán primero, por antigüedad del pedido, sin volver a descontarlas.
+                    </AlertMessage>
+                  )}
 
                   <div className="segmented">
                     <label className={`segmented-option ${stockMode === 'carga' ? 'segmented-option-active' : ''}`}>
@@ -369,16 +406,16 @@ const Productos = () => {
                       Cargar mercadería
                     </label>
                     <label className={`segmented-option ${stockMode === 'ajuste' ? 'segmented-option-active' : ''}`}>
-                      <input type="radio" name="stock-mode" checked={stockMode === 'ajuste'} onChange={() => { setStockMode('ajuste'); setStockValue(String(stockProduct.current_stock)); }} />
-                      Ajustar por conteo
+                      <input type="radio" name="stock-mode" checked={stockMode === 'ajuste'} onChange={() => { setStockMode('ajuste'); setStockValue(''); }} />
+                      Conteo de unidades libres
                     </label>
                   </div>
 
                   <div className="form-group">
                     <label>
                       {stockMode === 'carga'
-                        ? `Cantidad a agregar (${stockProduct.unit_of_measurement}) *`
-                        : `Stock contado físicamente (${stockProduct.unit_of_measurement}) *`}
+                        ? `Cantidad ingresada (${stockProduct.unit_of_measurement}) *`
+                        : `Unidades libres contadas (${stockProduct.unit_of_measurement}) *`}
                     </label>
                     <input
                       type="number"
@@ -390,15 +427,24 @@ const Productos = () => {
                       onChange={(e) => setStockValue(e.target.value)}
                       autoFocus
                     />
+                    {stockMode === 'ajuste' && (
+                      <span className="form-hint">
+                        Contá solo las unidades libres de este producto. No incluyas las ya afectadas a pedidos en producción
+                        ni las conservadas para retomar un pedido. Esperadas según el sistema: {formatQty(expectedFree)} {stockProduct.unit_of_measurement}.
+                      </span>
+                    )}
+                    {stockPreview && (
+                      <span className="form-hint" style={{ color: '#c4b5fd' }}>{stockPreview}</span>
+                    )}
                     {countMatches && (
                       <span className="form-hint" style={{ color: '#fbbf24' }}>
-                        El conteo coincide con el stock actual. Se registrará como conteo verificado sin diferencias.
+                        El conteo coincide con lo esperado. Se registrará como conteo verificado sin diferencias.
                       </span>
                     )}
                   </div>
 
                   <div className="form-group">
-                    <label>{stockMode === 'carga' ? 'Referencia (opcional)' : 'Motivo del ajuste (recomendado)'}</label>
+                    <label>{stockMode === 'carga' ? 'Referencia del ingreso (recomendada)' : 'Motivo del ajuste (recomendado)'}</label>
                     <textarea
                       className="form-control"
                       rows="2"
@@ -553,10 +599,14 @@ const Productos = () => {
               </div>
               <div className="modal-body">
                 <p>
-                  Stock actual: <strong>{formatQty(historyProduct.current_stock)} {historyProduct.unit_of_measurement}</strong>
+                  Saldo disponible neto: <strong>{formatQty(historyProduct.current_stock)} {historyProduct.unit_of_measurement}</strong>
+                </p>
+                <p className="form-hint">
+                  El saldo neto descuenta los compromisos de pedidos, incluso los que todavía no tienen cobertura; no es un conteo físico.
+                  «Cobertura de faltante» asigna unidades libres a un pedido sin cambiar el saldo.
                 </p>
                 <div className="mini-table-wrap">
-                  <table className="mini-table" style={{ minWidth: '640px' }}>
+                  <table className="mini-table" style={{ minWidth: '760px' }}>
                     <thead>
                       <tr>
                         <th>Fecha</th>
@@ -574,17 +624,22 @@ const Productos = () => {
                         <tr><td colSpan="6" className="table-empty">Todavía no hay movimientos registrados para este producto.</td></tr>
                       ) : (
                         movements.map((m) => {
-                          const label = MOVEMENT_LABELS[m.movement_type] || { text: m.movement_type, className: 'pill-inactive' };
+                          const label = movementLabel(m.movement_type);
                           const qty = parseFloat(m.quantity);
+                          const allocated = parseFloat(m.allocated_qty || 0);
                           return (
                             <tr key={m.id_movement}>
                               <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(m.created_at)}</td>
-                              <td><span className={`pill ${label.className}`}>{label.text}</span></td>
+                              <td>
+                                <span className={`pill ${label.className}`} title={MOVEMENT_HINTS[m.movement_type] || ''}>{label.text}</span>
+                                {m.legacy && <div className="cell-muted" style={{ fontSize: '11px' }}>Anterior a la corrección</div>}
+                              </td>
                               <td className="col-right" style={{ fontWeight: 700, color: qty >= 0 ? '#34d399' : '#f87171', whiteSpace: 'nowrap' }}>
                                 {qty > 0 ? '+' : ''}{formatQty(qty)}
+                                {allocated > 0 && <div className="cell-muted" style={{ fontWeight: 500, fontSize: '11px' }}>asigna {formatQty(allocated)}</div>}
                               </td>
                               <td className="col-right">{formatQty(m.new_stock)}</td>
-                              <td>
+                              <td style={{ minWidth: '240px' }}>
                                 {m.order_number && <strong>{m.order_number}</strong>}
                                 {m.order_number && m.reason ? ' · ' : ''}
                                 {m.reason || (!m.order_number && <span className="cell-muted">Sin detalle</span>)}

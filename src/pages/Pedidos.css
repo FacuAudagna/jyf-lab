@@ -259,3 +259,35 @@
 
   .total-box { align-self: stretch; }
 }
+
+/* Señales de inventario en el listado de órdenes */
+.stock-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.stock-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.stock-tag-short {
+  background: rgba(239, 68, 68, 0.15);
+  color: #fca5a5;
+}
+
+.stock-tag-review {
+  background: rgba(245, 158, 11, 0.15);
+  color: #fcd34d;
+}
+
+.stock-tag-kept {
+  background: rgba(99, 102, 241, 0.15);
+  color: #a5b4fc;
+}

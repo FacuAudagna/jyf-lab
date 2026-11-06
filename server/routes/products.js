@@ -4,6 +4,25 @@ const pool = require('../db/pool');
 const verifyToken = require('../middleware/verifyToken');
 const requireAdmin = require('../middleware/requireAdmin');
 const { recordProductMovement } = require('../db/stockMovements');
+const { parseQtyInput, centsToNumber } = require('../domain/qty');
+const { DomainError, sendDomainError } = require('../domain/errors');
+const stock = require('../domain/stock');
+
+// Totales de afectación por producto: faltantes, unidades respaldadas en pedidos y conservadas
+const ALLOCATION_JOIN = `
+  LEFT JOIN (
+    SELECT id_product,
+           SUM(pending_qty) AS pending_total,
+           SUM(backed_qty) AS backed_total,
+           SUM(conserved_qty) AS conserved_total
+    FROM order_stock_lines GROUP BY id_product
+  ) al ON al.id_product = p.id_product
+`;
+const ALLOCATION_COLUMNS = `
+  COALESCE(al.pending_total, 0) AS pending_total,
+  COALESCE(al.backed_total, 0) AS backed_total,
+  COALESCE(al.conserved_total, 0) AS conserved_total
+`;
 
 router.param('id', (req, res, next, id) => {
   if (!/^\d+$/.test(id)) {
@@ -25,20 +44,20 @@ const validateProductData = ({ name, price, minimum_stock }) => {
 // GET /api/products - Listar productos
 router.get('/', verifyToken, async (req, res) => {
   const { is_active, search } = req.query;
-  let query = 'SELECT * FROM products WHERE 1=1';
+  let query = `SELECT p.*, ${ALLOCATION_COLUMNS} FROM products p ${ALLOCATION_JOIN} WHERE 1=1`;
   const values = [];
 
   if (is_active !== undefined && is_active !== 'all') {
     values.push(is_active === 'true');
-    query += ` AND is_active = $${values.length}`;
+    query += ` AND p.is_active = $${values.length}`;
   }
 
-  if (search) {
+  if (typeof search === 'string' && search.trim()) {
     values.push(`%${search.trim()}%`);
-    query += ` AND (name ILIKE $${values.length} OR description ILIKE $${values.length})`;
+    query += ` AND (p.name ILIKE $${values.length} OR p.description ILIKE $${values.length})`;
   }
 
-  query += ' ORDER BY name ASC';
+  query += ' ORDER BY p.name ASC, p.id_product ASC';
 
   try {
     const result = await pool.query(query, values);
@@ -53,7 +72,10 @@ router.get('/', verifyToken, async (req, res) => {
 router.get('/:id', verifyToken, async (req, res) => {
   const { id } = req.params;
   try {
-    const result = await pool.query('SELECT * FROM products WHERE id_product = $1', [id]);
+    const result = await pool.query(
+      `SELECT p.*, ${ALLOCATION_COLUMNS} FROM products p ${ALLOCATION_JOIN} WHERE p.id_product = $1`,
+      [id]
+    );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Producto no encontrado.' });
     }
@@ -74,6 +96,7 @@ router.get('/:id/movements', verifyToken, async (req, res) => {
     }
     const result = await pool.query(`
       SELECT m.id_movement, m.movement_type, m.quantity, m.previous_stock, m.new_stock,
+             m.allocated_qty, m.legacy,
              m.reason, m.created_at, o.order_number, u.username AS author_name
       FROM product_stock_movements m
       LEFT JOIN orders o ON m.id_order = o.id_order
@@ -179,74 +202,73 @@ router.put('/:id', verifyToken, requireAdmin, async (req, res) => {
   }
 });
 
-// PATCH /api/products/:id/stock - Carga de mercadería o ajuste por conteo físico (solo administrador)
+// PATCH /api/products/:id/stock - Carga de mercadería o conteo de unidades libres (solo administrador).
+// Body: { add_quantity, reason } o { counted_free (alias current_stock), reason }.
+// Ambas operaciones respaldan los faltantes pendientes de pedidos por antigüedad del compromiso,
+// sin volver a descontar: esa demanda ya estaba reflejada en el saldo neto.
 router.patch('/:id/stock', verifyToken, requireAdmin, async (req, res) => {
   const { id } = req.params;
-  const { add_quantity, current_stock, reason } = req.body;
+  const { add_quantity, reason } = req.body;
+  const counted = req.body.counted_free !== undefined ? req.body.counted_free : req.body.current_stock;
   const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
 
   let mode;
   let value;
-  if (add_quantity !== undefined) {
-    mode = 'carga';
-    value = parseFloat(add_quantity);
-    if (isNaN(value) || value <= 0) {
-      return res.status(400).json({ error: 'La cantidad a agregar debe ser mayor a cero.' });
+  try {
+    if (add_quantity !== undefined) {
+      mode = 'carga';
+      value = parseQtyInput(add_quantity, 'La cantidad a agregar', { allowZero: false });
+    } else if (counted !== undefined) {
+      mode = 'ajuste';
+      value = parseQtyInput(counted, 'Las unidades libres contadas');
+    } else {
+      return res.status(400).json({ error: 'Debe especificar add_quantity o counted_free.' });
     }
-  } else if (current_stock !== undefined) {
-    mode = 'ajuste';
-    value = parseFloat(current_stock);
-    if (isNaN(value) || value < 0) {
-      return res.status(400).json({ error: 'El stock contado debe ser mayor o igual a cero.' });
-    }
-  } else {
-    return res.status(400).json({ error: 'Debe especificar add_quantity o current_stock.' });
+  } catch (err) {
+    return res.status(400).json({ error: err.message, code: err.code });
   }
 
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
-    const current = await client.query('SELECT * FROM products WHERE id_product = $1 FOR UPDATE', [id]);
-    if (current.rows.length === 0) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Producto no encontrado.' });
-    }
-    const previousStock = parseFloat(current.rows[0].current_stock);
-    const newStock = Math.round((mode === 'carga' ? previousStock + value : value) * 100) / 100;
-    // Un conteo que coincide con el sistema se registra igual como control realizado
-    const isVerifiedCount = mode === 'ajuste' && newStock === previousStock;
+    await stock.beginStockTransaction(client);
+    const products = await stock.lockProducts(client, [parseInt(id, 10)]);
+    const product = products.get(parseInt(id, 10));
+    if (!product) throw new DomainError(404, 'PRODUCT_NOT_FOUND', 'Producto no encontrado.');
+    const previous = product.balance;
 
-    const result = await client.query(
-      `UPDATE products SET current_stock = $1, updated_at = CURRENT_TIMESTAMP
-       WHERE id_product = $2 RETURNING *`,
-      [newStock, id]
+    const result = mode === 'carga'
+      ? await stock.registerLoad(client, product, value, { userId: req.user.id, reason: trimmedReason || null })
+      : await stock.registerCount(client, product, value, { userId: req.user.id, reason: trimmedReason || null });
+    const fresh = await client.query(
+      `SELECT p.*, ${ALLOCATION_COLUMNS} FROM products p ${ALLOCATION_JOIN} WHERE p.id_product = $1`,
+      [product.id_product]
     );
-    await recordProductMovement(client, {
-      idProduct: parseInt(id, 10),
-      type: mode,
-      quantity: Math.round((newStock - previousStock) * 100) / 100,
-      previousStock,
-      newStock,
-      reason: trimmedReason || (isVerifiedCount ? 'Conteo verificado sin diferencias.' : null),
-      userId: req.user.id
-    });
     await client.query('COMMIT');
 
-    const product = result.rows[0];
+    const unit = product.unit;
+    const coveredText = result.covered.length > 0
+      ? ` Cubrió faltantes de: ${result.covered.map(c => `${c.order_number} (${stock.fmt(Math.round(c.quantity * 100))} ${unit})`).join(', ')}.`
+      : '';
     let message;
     if (mode === 'carga') {
-      message = `Carga registrada en "${product.name}": +${value} (stock actual: ${newStock} ${product.unit_of_measurement})`;
-    } else if (isVerifiedCount) {
-      message = `Conteo registrado en "${product.name}": coincide con el sistema (${newStock} ${product.unit_of_measurement})`;
+      message = `Carga registrada en "${product.name}": +${stock.fmt(value)} ${unit}. Saldo disponible neto: ${stock.fmt(previous)} → ${stock.fmt(product.balance)} ${unit}.${coveredText}`;
+    } else if (result.delta === 0) {
+      message = `Conteo registrado en "${product.name}": coincide con el sistema (saldo neto ${stock.fmt(product.balance)} ${unit}).${coveredText}`;
     } else {
-      message = `Ajuste registrado en "${product.name}": de ${previousStock} a ${newStock} ${product.unit_of_measurement}`;
+      const pendingText = result.pendingTotal > 0
+        ? ` (${stock.fmt(value)} libres contadas menos ${stock.fmt(result.pendingTotal)} comprometidas sin cobertura)`
+        : '';
+      message = `Ajuste registrado en "${product.name}": saldo neto de ${stock.fmt(previous)} a ${stock.fmt(product.balance)} ${unit}${pendingText}.${coveredText}`;
     }
     res.json({
       message,
-      product
+      product: fresh.rows[0],
+      covered_orders: result.covered,
+      pending_before: centsToNumber(result.pendingTotal || 0)
     });
   } catch (err) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
+    if (sendDomainError(res, err)) return;
     console.error('Error al ajustar stock de producto:', err);
     res.status(500).json({ error: 'Error interno al actualizar stock.' });
   } finally {

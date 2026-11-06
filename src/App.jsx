@@ -10,6 +10,7 @@ import Insumos from './pages/Insumos';
 import Pedidos from './pages/Pedidos';
 import Productos from './pages/Productos';
 import Users from './pages/Users';
+import Informes from './pages/Informes';
 import ProtectedRoute from './components/ProtectedRoute';
 import './index.css';
 
@@ -32,6 +33,7 @@ function App() {
           <Route path="/pedidos" element={<ProtectedRoute><Pedidos /></ProtectedRoute>} />
           <Route path="/productos" element={<ProtectedRoute><Productos /></ProtectedRoute>} />
           <Route path="/insumos" element={<ProtectedRoute><Insumos /></ProtectedRoute>} />
+          <Route path="/informes" element={<ProtectedRoute allowedRoles={['admin', 'operador']}><Informes /></ProtectedRoute>} />
 
           {/* Módulos en desarrollo */}
           <Route path="/clientes" element={<ProtectedRoute><InDevelopment title="Clientes" /></ProtectedRoute>} />

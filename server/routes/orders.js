@@ -2,30 +2,16 @@ const express = require('express');
 const router = express.Router();
 const pool = require('../db/pool');
 const verifyToken = require('../middleware/verifyToken');
+const requireAdmin = require('../middleware/requireAdmin');
 const PDFDocument = require('pdfkit');
-const { recordProductMovement } = require('../db/stockMovements');
+const { parseQtyInput, fromCents, toCents } = require('../domain/qty');
+const { DomainError, ConfirmationRequired, sendDomainError } = require('../domain/errors');
+const stock = require('../domain/stock');
 
 const ORDER_NUMBER_LOCK_KEY = 240001;
 
 const STATUS_FLOW = ['pendiente', 'en_diseno', 'en_produccion', 'completado', 'entregado'];
-// Estados en los que la orden tiene su stock descontado (se descuenta al pasar a producción)
-const STOCK_CONSUMED_STATUSES = ['en_produccion', 'completado', 'entregado'];
-
-// Advertencia que el usuario puede aceptar reenviando la solicitud con la confirmación indicada
-class ConfirmationRequired extends Error {
-  constructor(code, message, details = {}) {
-    super(message);
-    this.code = code;
-    this.details = details;
-  }
-}
-
-const sendConfirmationRequired = (res, err) => res.status(409).json({
-  requires_confirmation: true,
-  code: err.code,
-  warning: err.message,
-  ...err.details
-});
+const { PRODUCTION_STATUSES, NON_ACTIVE_STATUSES } = stock;
 
 const STATUS_LABELS = {
   pendiente: 'PENDIENTE',
@@ -71,24 +57,32 @@ const validateOrderPayload = ({ id_customer, delivery_date, items }) => {
   const normalized = [];
   const seen = new Set();
   for (const item of items) {
-    const idProduct = parseInt(item.id_product, 10);
+    const idProduct = parseInt(item?.id_product, 10);
     if (!idProduct) return { error: 'Cada renglón debe tener un producto seleccionado.' };
-    const qty = parseFloat(item.quantity);
-    if (isNaN(qty) || qty <= 0) return { error: 'La cantidad solicitada debe ser estrictamente mayor a cero.' };
+    let quantityCents;
+    try {
+      quantityCents = parseQtyInput(item.quantity, 'La cantidad solicitada', { allowZero: false });
+    } catch (err) {
+      return { error: err.message };
+    }
     if (seen.has(idProduct)) {
       return { error: 'Hay productos repetidos en la orden. Unificá los renglones del mismo producto sumando sus cantidades.' };
     }
     seen.add(idProduct);
-    normalized.push({ id_product: idProduct, quantity: qty });
+    normalized.push({ id_product: idProduct, quantityCents });
   }
   return { idCustomer, deliveryDate: String(delivery_date).slice(0, 10), items: normalized };
 };
 
-// La fecha de entrega se compara contra la fecha del servidor de base de datos.
+// Subtotal exacto: cantidad (2 decimales) x precio (2 decimales), redondeado a centavos
+const subtotalCents = (qtyCents, priceCents) =>
+  Number((BigInt(qtyCents) * BigInt(priceCents) + 50n) / 100n);
+
+// La fecha de entrega se compara contra la fecha del taller (zona horaria fijada en el pool).
 // Una fecha pasada no se rechaza: requiere que el usuario la confirme (confirm_past_date).
 const validateCustomerAndDate = async (client, idCustomer, deliveryDate, confirmPastDate) => {
   const customer = await client.query('SELECT 1 FROM customers WHERE id_customer = $1', [idCustomer]);
-  if (customer.rows.length === 0) throw new Error('El cliente seleccionado no existe.');
+  if (customer.rows.length === 0) throw new DomainError(400, 'CUSTOMER_NOT_FOUND', 'El cliente seleccionado no existe.');
   if (!deliveryDate || confirmPastDate) return;
   const dateCheck = await client.query('SELECT $1::date < CURRENT_DATE AS is_past', [deliveryDate]);
   if (dateCheck.rows[0].is_past) {
@@ -97,84 +91,6 @@ const validateCustomerAndDate = async (client, idCustomer, deliveryDate, confirm
       'La fecha estimada de entrega es anterior a hoy. ¿Querés guardar la orden igual?'
     );
   }
-};
-
-// Descuenta del stock lo requerido por la orden (HU23). Si falta stock y no se confirmó,
-// lanza ConfirmationRequired con el detalle; si se confirmó, el stock puede quedar negativo.
-const consumeOrderStock = async (client, order, userId, { allowNegative, reason }) => {
-  const itemsRes = await client.query(`
-    SELECT id_product, SUM(quantity) AS quantity
-    FROM order_products
-    WHERE id_order = $1
-    GROUP BY id_product
-    ORDER BY id_product
-  `, [order.id_order]);
-
-  // Bloqueo en orden de id para que dos órdenes concurrentes no se bloqueen mutuamente
-  const lockedRes = await client.query(
-    `SELECT id_product, name, current_stock, minimum_stock, unit_of_measurement
-     FROM products WHERE id_product = ANY($1)
-     ORDER BY id_product
-     FOR UPDATE`,
-    [itemsRes.rows.map(it => it.id_product)]
-  );
-  const lockedMap = new Map(lockedRes.rows.map(p => [p.id_product, p]));
-
-  const stockCheck = itemsRes.rows.map((item) => {
-    const prod = lockedMap.get(item.id_product);
-    const stockActual = parseFloat(prod.current_stock);
-    const requerido = parseFloat(item.quantity);
-    return {
-      id_product: prod.id_product,
-      name: prod.name,
-      unit: prod.unit_of_measurement,
-      current_stock: stockActual,
-      required: requerido,
-      missing: Math.max(requerido - stockActual, 0)
-    };
-  });
-  const missing = stockCheck.filter(it => it.missing > 0);
-
-  if (missing.length > 0 && !allowNegative) {
-    throw new ConfirmationRequired(
-      'INSUFFICIENT_STOCK',
-      `No hay stock suficiente para pasar la orden ${order.order_number} a EN PRODUCCIÓN.`,
-      { missing, stock_check: stockCheck }
-    );
-  }
-
-  const criticalWarnings = [];
-  for (const item of itemsRes.rows) {
-    const qty = parseFloat(item.quantity);
-    const prodRes = await client.query(`
-      UPDATE products
-      SET current_stock = current_stock - $1, updated_at = CURRENT_TIMESTAMP
-      WHERE id_product = $2
-      RETURNING name, current_stock, minimum_stock;
-    `, [qty, item.id_product]);
-
-    const updatedProd = prodRes.rows[0];
-    const newStock = parseFloat(updatedProd.current_stock);
-    const wasShort = missing.some(m => m.id_product === item.id_product);
-    await recordProductMovement(client, {
-      idProduct: item.id_product,
-      type: 'consumo',
-      quantity: -qty,
-      previousStock: parseFloat(lockedMap.get(item.id_product).current_stock),
-      newStock,
-      reason: wasShort ? `${reason} Confirmado con faltante de stock.` : reason,
-      idOrder: order.id_order,
-      userId
-    });
-    if (newStock <= parseFloat(updatedProd.minimum_stock)) {
-      criticalWarnings.push({
-        name: updatedProd.name,
-        current_stock: newStock,
-        minimum_stock: parseFloat(updatedProd.minimum_stock)
-      });
-    }
-  }
-  return { criticalWarnings, missing };
 };
 
 // Estados a los que puede volver la orden, del más antiguo al más reciente.
@@ -195,45 +111,57 @@ const getRevertTargets = async (client, order) => {
   return index > 0 ? STATUS_FLOW.slice(0, index) : [];
 };
 
-// Devuelve al stock lo consumido por la orden al pasar a producción.
-// Las filas de productos se actualizan en orden de id para evitar bloqueos cruzados.
-const restockOrder = async (client, order, userId, reason) => {
-  const itemsRes = await client.query(`
-    SELECT op.id_product, SUM(op.quantity) AS quantity, p.name, p.unit_of_measurement
-    FROM order_products op
-    JOIN products p ON op.id_product = p.id_product
-    WHERE op.id_order = $1
-    GROUP BY op.id_product, p.name, p.unit_of_measurement
-    ORDER BY op.id_product
-  `, [order.id_order]);
+const listText = (items) => items.map(it => `${stock.fmt(Math.round(it.quantity * 100))} ${it.unit} de ${it.name}`).join(', ');
 
-  const refunded = [];
-  for (const item of itemsRes.rows) {
-    const qty = parseFloat(item.quantity);
-    const upd = await client.query(`
-      UPDATE products
-      SET current_stock = current_stock + $1, updated_at = CURRENT_TIMESTAMP
-      WHERE id_product = $2
-      RETURNING current_stock;
-    `, [qty, item.id_product]);
-    const newStock = parseFloat(upd.rows[0].current_stock);
-    await recordProductMovement(client, {
-      idProduct: item.id_product,
-      type: 'reintegro',
-      quantity: qty,
-      previousStock: Math.round((newStock - qty) * 100) / 100,
-      newStock,
-      reason,
-      idOrder: order.id_order,
-      userId
-    });
-    refunded.push({ name: item.name, quantity: qty, unit: item.unit_of_measurement });
+// Texto del historial que resume el tratamiento de inventario
+const describeTreatment = (summary = {}) => {
+  const parts = [];
+  if (summary.refunded?.length) parts.push(`Devueltas al stock: ${listText(summary.refunded)}`);
+  if (summary.conserved?.length) parts.push(`Conservadas para la orden: ${listText(summary.conserved)}`);
+  if (summary.kept?.length) parts.push(`Conservadas útiles para retomar: ${listText(summary.kept)}`);
+  if (summary.discarded?.length) parts.push(`No utilizables: ${listText(summary.discarded)}`);
+  if (summary.released?.length) parts.push(`Faltante liberado (sin unidades físicas): ${listText(summary.released)}`);
+  return parts.length ? ` | ${parts.join('. ')}.` : '';
+};
+
+const insertHistory = (client, idOrder, previous, next, notes, userId) => client.query(`
+  INSERT INTO order_status_history (id_order, previous_status, new_status, notes, created_by)
+  VALUES ($1, $2, $3, $4, $5)
+`, [idOrder, previous, next, notes, userId]);
+
+// Ejecuta una operación de stock con mutex, bloqueo de la orden, control de versión e idempotencia.
+// handler(client, order, opKey) devuelve { status?, body }. La respuesta se guarda para reintentos.
+const runOrderOperation = async (req, res, type, handler) => {
+  const client = await pool.connect();
+  try {
+    const opKey = stock.parseOperationKey(req.body?.request_id);
+    await stock.beginStockTransaction(client);
+    const replay = await stock.findOperation(client, opKey);
+    if (replay) {
+      await client.query('ROLLBACK');
+      return res.json({ ...replay, idempotent_replay: true });
+    }
+    const order = await stock.lockOrder(client, req.params.id);
+    stock.assertOrderVersion(order, req.body?.expected_version);
+    const { status = 200, body } = await handler(client, order, opKey);
+    await stock.bumpOrderVersion(client, order.id_order);
+    const fresh = await client.query('SELECT * FROM orders WHERE id_order = $1', [order.id_order]);
+    const response = { ...body, order: fresh.rows[0] };
+    await stock.saveOperation(client, opKey, { idOrder: order.id_order, type, response, userId: req.user.id });
+    await client.query('COMMIT');
+    return res.status(status).json(response);
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    if (sendDomainError(res, err)) return undefined;
+    console.error(`Error en operación de orden (${type}):`, err);
+    return res.status(500).json({ error: 'Error interno al actualizar la orden de trabajo.' });
+  } finally {
+    client.release();
   }
-  return refunded;
 };
 
 router.param('id', (req, res, next, id) => {
-  if (!/^\d+$/.test(id)) {
+  if (!/^\d+$/.test(id) || id.length > 9) {
     return res.status(404).json({ error: 'Orden no encontrada.' });
   }
   next();
@@ -244,43 +172,51 @@ router.get('/', verifyToken, async (req, res) => {
   const { search, status, date_type, from, to } = req.query;
 
   let query = `
-    SELECT o.id_order, o.order_number, o.creation_date, o.delivery_date, 
+    SELECT o.id_order, o.order_number, o.creation_date, o.delivery_date,
            o.status, o.total_budgeted, o.observaciones, o.cancellation_reason,
+           o.row_version, o.stock_review_required,
+           COALESCE(st.pending_total, 0) AS stock_pending_total,
+           COALESCE(st.conserved_total, 0) AS stock_conserved_total,
            c.id_customer, c.name AS customer_name, c.last_name AS customer_last_name,
            c.email AS customer_email, c.phone AS customer_phone,
            u1.username AS creator_username
     FROM orders o
     LEFT JOIN customers c ON o.id_customer = c.id_customer
     LEFT JOIN users u1 ON o.created_by = u1.id_user
+    LEFT JOIN (
+      SELECT id_order, SUM(pending_qty) AS pending_total, SUM(conserved_qty) AS conserved_total
+      FROM order_stock_lines GROUP BY id_order
+    ) st ON st.id_order = o.id_order
     WHERE 1=1
   `;
   const values = [];
 
-  if (search && search.trim() !== '') {
+  if (typeof search === 'string' && search.trim() !== '') {
     values.push(`%${search.trim()}%`);
     query += ` AND (
-      o.order_number ILIKE $${values.length} OR 
-      c.name ILIKE $${values.length} OR 
+      o.order_number ILIKE $${values.length} OR
+      c.name ILIKE $${values.length} OR
       c.last_name ILIKE $${values.length} OR
       CONCAT(c.name, ' ', c.last_name) ILIKE $${values.length}
     )`;
   }
 
-  if (status && status !== 'all') {
+  if (typeof status === 'string' && status !== 'all' && status !== '') {
     values.push(status.toLowerCase());
     query += ` AND o.status = $${values.length}`;
   }
 
   const dateColumn = date_type === 'delivery' ? 'o.delivery_date' : 'o.creation_date';
 
-  if (from && from.trim() !== '') {
+  if (typeof from === 'string' && from.trim() !== '') {
+    if (!isValidIsoDate(from.trim())) return res.status(400).json({ error: 'La fecha Desde no es válida.' });
     values.push(from.trim());
     query += ` AND ${dateColumn} >= $${values.length}::date`;
   }
 
-  if (to && to.trim() !== '') {
+  if (typeof to === 'string' && to.trim() !== '') {
+    if (!isValidIsoDate(to.trim())) return res.status(400).json({ error: 'La fecha Hasta no es válida.' });
     values.push(to.trim());
-    // Si es timestamp (creation_date), sumamos 1 día o comparamos con fecha inclusiva
     if (dateColumn === 'o.creation_date') {
       query += ` AND ${dateColumn} < ($${values.length}::date + INTERVAL '1 day')`;
     } else {
@@ -299,14 +235,14 @@ router.get('/', verifyToken, async (req, res) => {
   }
 });
 
-// GET /api/orders/:id - Ficha técnica completa de la orden
+// GET /api/orders/:id - Ficha técnica completa de la orden, con su situación de inventario
 router.get('/:id', verifyToken, async (req, res) => {
   const { id } = req.params;
 
   try {
     const orderRes = await pool.query(`
-      SELECT o.*, 
-             c.name AS customer_name, c.last_name AS customer_last_name, 
+      SELECT o.*,
+             c.name AS customer_name, c.last_name AS customer_last_name,
              c.email AS customer_email, c.phone AS customer_phone,
              u1.username AS creator_username,
              u2.username AS modifier_username
@@ -323,13 +259,19 @@ router.get('/:id', verifyToken, async (req, res) => {
 
     const order = orderRes.rows[0];
 
-    // Detalle de productos solicitados con precios históricos congelados
+    // Detalle de productos con precios históricos y su afectación de stock vigente
     const itemsRes = await pool.query(`
-      SELECT op.id_order_product, op.id_product, op.quantity, 
+      SELECT op.id_order_product, op.id_product, op.quantity,
              op.unit_price_applied, op.subtotal,
-             p.name AS product_name, p.unit_of_measurement
+             p.name AS product_name, p.unit_of_measurement,
+             (sl.id_order_product IS NOT NULL) AS has_stock_state,
+             COALESCE(sl.demand_qty, 0) AS demand_qty,
+             COALESCE(sl.backed_qty, 0) AS backed_qty,
+             COALESCE(sl.pending_qty, 0) AS pending_qty,
+             COALESCE(sl.conserved_qty, 0) AS conserved_qty
       FROM order_products op
       JOIN products p ON op.id_product = p.id_product
+      LEFT JOIN order_stock_lines sl ON sl.id_order_product = op.id_order_product
       WHERE op.id_order = $1
       ORDER BY op.id_order_product ASC
     `, [id]);
@@ -344,10 +286,27 @@ router.get('/:id', verifyToken, async (req, res) => {
       ORDER BY h.created_at ASC, h.id_history ASC
     `, [id]);
 
+    // Auditoría de tratamientos de inventario de la orden
+    const eventsRes = await pool.query(`
+      SELECT e.id_event, e.event_type, e.quantity, e.notes, e.created_at, e.id_order_product,
+             p.name AS product_name, p.unit_of_measurement, u.username AS author_name
+      FROM order_stock_events e
+      LEFT JOIN products p ON p.id_product = e.id_product
+      LEFT JOIN users u ON u.id_user = e.created_by
+      WHERE e.id_order = $1
+      ORDER BY e.created_at ASC, e.id_event ASC
+    `, [id]);
+
+    const blockers = order.status === 'completado' || order.status === 'entregado' || order.stock_review_required
+      ? await stock.deliveryBlockers(pool, order)
+      : [];
+
     res.json({
       ...order,
       items: itemsRes.rows,
       history: historyRes.rows,
+      stock_events: eventsRes.rows,
+      delivery_blockers: blockers,
       revert_targets: await getRevertTargets(pool, order)
     });
   } catch (err) {
@@ -517,26 +476,24 @@ router.post('/', verifyToken, async (req, res) => {
     for (const item of items) {
       const prod = prodMap.get(item.id_product);
       if (!prod) {
-        throw new Error(`El producto con ID ${item.id_product} no existe.`);
+        throw new DomainError(400, 'PRODUCT_NOT_FOUND', `El producto con ID ${item.id_product} no existe.`);
       }
       if (!prod.is_active) {
-        throw new Error(`El producto "${prod.name}" no está activo para nuevos pedidos.`);
+        throw new DomainError(400, 'PRODUCT_INACTIVE', `El producto "${prod.name}" no está activo para nuevos pedidos.`);
       }
     }
 
-    // 2. Calcular subtotales y total general
-    let totalBudgeted = 0;
+    // 2. Calcular subtotales y total general en centavos exactos
+    let totalCents = 0;
     const processedItems = items.map(item => {
-      const prod = prodMap.get(item.id_product);
-      const qty = parseFloat(item.quantity);
-      const unitPrice = parseFloat(prod.price);
-      const subtotal = qty * unitPrice;
-      totalBudgeted += subtotal;
+      const priceCents = toCents(prodMap.get(item.id_product).price);
+      const sub = subtotalCents(item.quantityCents, priceCents);
+      totalCents += sub;
       return {
         id_product: item.id_product,
-        quantity: qty,
-        unit_price_applied: unitPrice,
-        subtotal
+        quantity: fromCents(item.quantityCents),
+        unit_price_applied: fromCents(priceCents),
+        subtotal: fromCents(sub)
       };
     });
 
@@ -548,7 +505,7 @@ router.post('/', verifyToken, async (req, res) => {
       INSERT INTO orders (order_number, id_customer, delivery_date, status, total_budgeted, observaciones, created_by, updated_by)
       VALUES ($1, $2, $3, 'pendiente', $4, $5, $6, $6)
       RETURNING *;
-    `, [orderNumber, idCustomer, deliveryDate, totalBudgeted, observaciones ? observaciones.trim() : null, userId]);
+    `, [orderNumber, idCustomer, deliveryDate, fromCents(totalCents), observaciones ? String(observaciones).trim() : null, userId]);
 
     const newOrder = orderInsert.rows[0];
 
@@ -561,10 +518,7 @@ router.post('/', verifyToken, async (req, res) => {
     }
 
     // 6. Registrar hito inicial en historial de estados
-    await client.query(`
-      INSERT INTO order_status_history (id_order, previous_status, new_status, notes, created_by)
-      VALUES ($1, NULL, 'pendiente', 'Orden de trabajo registrada formalmente en taller.', $2);
-    `, [newOrder.id_order, userId]);
+    await insertHistory(client, newOrder.id_order, null, 'pendiente', 'Orden de trabajo registrada formalmente en taller.', userId);
 
     await client.query('COMMIT');
     res.status(201).json({
@@ -573,17 +527,18 @@ router.post('/', verifyToken, async (req, res) => {
     });
   } catch (err) {
     await client.query('ROLLBACK');
-    if (err instanceof ConfirmationRequired) return sendConfirmationRequired(res, err);
+    if (sendDomainError(res, err)) return;
     console.error('Error al registrar orden:', err);
-    res.status(400).json({ error: err.message || 'Error al procesar el alta del pedido.' });
+    res.status(500).json({ error: 'Error al procesar el alta del pedido.' });
   } finally {
     client.release();
   }
 });
 
-// PUT /api/orders/:id - Modificar orden (Solo permitido en estado 'pendiente')
+// PUT /api/orders/:id - Modificar orden (Solo permitido en estado 'pendiente').
+// Conserva los identificadores de los renglones existentes para no perder su vínculo con
+// unidades conservadas; no permite reducir un renglón por debajo de lo conservado.
 router.put('/:id', verifyToken, async (req, res) => {
-  const { id } = req.params;
   const { observaciones } = req.body;
   const userId = req.user.id;
 
@@ -593,19 +548,9 @@ router.put('/:id', verifyToken, async (req, res) => {
   }
   const { idCustomer, deliveryDate, items } = payload;
 
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-
-    // Verificar que la orden exista y esté en 'pendiente'
-    const checkOrder = await client.query('SELECT * FROM orders WHERE id_order = $1 FOR UPDATE', [id]);
-    if (checkOrder.rows.length === 0) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Orden no encontrada.' });
-    }
-    const currentOrder = checkOrder.rows[0];
+  return runOrderOperation(req, res, 'edicion', async (client, currentOrder) => {
     if (currentOrder.status !== 'pendiente') {
-      throw new Error('Solo se pueden modificar los datos de una orden mientras esté en estado Pendiente.');
+      throw new DomainError(400, 'ORDER_NOT_EDITABLE', 'Solo se pueden modificar los datos de una orden mientras esté en estado Pendiente.');
     }
 
     // Una orden atrasada puede editarse sin reprogramarla; solo se advierte la fecha pasada si cambia.
@@ -617,339 +562,328 @@ router.put('/:id', verifyToken, async (req, res) => {
       req.body.confirm_past_date === true
     );
 
+    const lines = await stock.loadOrderLines(client, currentOrder.id_order);
+    stock.assertEditKeepsConserved(lines, items);
+
     // Los productos que ya estaban en la orden conservan su precio congelado del alta
     const previousItems = await client.query(
-      'SELECT id_product, unit_price_applied FROM order_products WHERE id_order = $1',
-      [id]
+      'SELECT id_order_product, id_product, unit_price_applied FROM order_products WHERE id_order = $1',
+      [currentOrder.id_order]
     );
-    const frozenPrices = new Map(previousItems.rows.map(r => [r.id_product, parseFloat(r.unit_price_applied)]));
+    const previousByProduct = new Map(previousItems.rows.map(r => [r.id_product, r]));
 
-    const productIds = items.map(it => it.id_product);
     const prodRes = await client.query(
       'SELECT id_product, name, price, is_active FROM products WHERE id_product = ANY($1)',
-      [productIds]
+      [items.map(it => it.id_product)]
     );
-    const prodMap = new Map();
-    prodRes.rows.forEach(p => prodMap.set(p.id_product, p));
+    const prodMap = new Map(prodRes.rows.map(p => [p.id_product, p]));
 
-    let totalBudgeted = 0;
+    let totalCents = 0;
     const processedItems = items.map(item => {
       const prod = prodMap.get(item.id_product);
-      if (!prod) throw new Error(`El producto con ID ${item.id_product} no existe.`);
-      const isPrevious = frozenPrices.has(item.id_product);
-      if (!isPrevious && !prod.is_active) {
-        throw new Error(`El producto "${prod.name}" no está activo para nuevos pedidos.`);
+      if (!prod) throw new DomainError(400, 'PRODUCT_NOT_FOUND', `El producto con ID ${item.id_product} no existe.`);
+      const previous = previousByProduct.get(item.id_product);
+      if (!previous && !prod.is_active) {
+        throw new DomainError(400, 'PRODUCT_INACTIVE', `El producto "${prod.name}" no está activo para nuevos pedidos.`);
       }
-      const unitPrice = isPrevious ? frozenPrices.get(item.id_product) : parseFloat(prod.price);
-      const subtotal = item.quantity * unitPrice;
-      totalBudgeted += subtotal;
-      return {
-        id_product: item.id_product,
-        quantity: item.quantity,
-        unit_price_applied: unitPrice,
-        subtotal
-      };
+      const priceCents = toCents(previous ? previous.unit_price_applied : prod.price);
+      const sub = subtotalCents(item.quantityCents, priceCents);
+      totalCents += sub;
+      return { ...item, previous, priceCents, sub };
     });
 
-    // Actualizar cabecera
     const updated = await client.query(`
       UPDATE orders
       SET id_customer = $1, delivery_date = $2, observaciones = $3, total_budgeted = $4,
           updated_by = $5, updated_at = CURRENT_TIMESTAMP
       WHERE id_order = $6
       RETURNING *;
-    `, [idCustomer, deliveryDate, observaciones ? observaciones.trim() : null, totalBudgeted, userId, id]);
+    `, [idCustomer, deliveryDate, observaciones ? String(observaciones).trim() : null, fromCents(totalCents), userId, currentOrder.id_order]);
 
-    // Eliminar renglones anteriores y reinsertar
-    await client.query('DELETE FROM order_products WHERE id_order = $1', [id]);
-    for (const pItem of processedItems) {
+    // Actualizar renglones existentes, agregar los nuevos y quitar los eliminados
+    const keptProducts = new Set(processedItems.map(it => it.id_product));
+    for (const prev of previousItems.rows) {
+      if (keptProducts.has(prev.id_product)) continue;
+      // Solo llega acá si no tiene unidades conservadas (assertEditKeepsConserved)
       await client.query(`
-        INSERT INTO order_products (id_order, id_product, quantity, unit_price_applied, subtotal)
-        VALUES ($1, $2, $3, $4, $5);
-      `, [id, pItem.id_product, pItem.quantity, pItem.unit_price_applied, pItem.subtotal]);
+        DELETE FROM order_stock_lines
+        WHERE id_order_product = $1 AND demand_qty = 0 AND conserved_qty = 0
+      `, [prev.id_order_product]);
+      await client.query('DELETE FROM order_products WHERE id_order_product = $1', [prev.id_order_product]);
+    }
+    for (const it of processedItems) {
+      if (it.previous) {
+        await client.query(
+          'UPDATE order_products SET quantity = $1, subtotal = $2 WHERE id_order_product = $3',
+          [fromCents(it.quantityCents), fromCents(it.sub), it.previous.id_order_product]
+        );
+      } else {
+        await client.query(`
+          INSERT INTO order_products (id_order, id_product, quantity, unit_price_applied, subtotal)
+          VALUES ($1, $2, $3, $4, $5);
+        `, [currentOrder.id_order, it.id_product, fromCents(it.quantityCents), fromCents(it.priceCents), fromCents(it.sub)]);
+      }
     }
 
-    // Registrar en auditoría
-    await client.query(`
-      INSERT INTO order_status_history (id_order, previous_status, new_status, notes, created_by)
-      VALUES ($1, 'pendiente', 'pendiente', 'Datos del pedido modificados por el operador.', $2);
-    `, [id, userId]);
+    await insertHistory(client, currentOrder.id_order, 'pendiente', 'pendiente', 'Datos del pedido modificados por el operador.', userId);
 
-    await client.query('COMMIT');
-    res.json({
-      message: `Orden ${updated.rows[0].order_number} modificada correctamente.`,
-      order: updated.rows[0]
-    });
-  } catch (err) {
-    await client.query('ROLLBACK');
-    if (err instanceof ConfirmationRequired) return sendConfirmationRequired(res, err);
-    console.error('Error al editar orden:', err);
-    res.status(400).json({ error: err.message || 'Error al actualizar el pedido.' });
-  } finally {
-    client.release();
-  }
+    return { body: { message: `Orden ${updated.rows[0].order_number} modificada correctamente.` } };
+  });
 });
 
-// PATCH /api/orders/:id/status - Transición de estado con validación secuencial y descuento de stock (HU22, HU23)
+// PATCH /api/orders/:id/status - Avance secuencial (HU22), afectación al entrar en producción (HU23)
+// y bloqueo de entrega con faltantes o conciliación pendiente.
 router.patch('/:id/status', verifyToken, async (req, res) => {
-  const { id } = req.params;
   const { next_status, notes } = req.body;
   const userId = req.user.id;
 
-  if (!next_status) {
+  if (!next_status || typeof next_status !== 'string') {
     return res.status(400).json({ error: 'El nuevo estado es requerido.' });
   }
-
   const normalizedNext = next_status.toLowerCase().trim();
-
-  // Máquina de estados secuencial permitida
   const validTransitions = {
-    'pendiente': ['en_diseno'],
-    'en_diseno': ['en_produccion'],
-    'en_produccion': ['completado'],
-    'completado': ['entregado']
+    pendiente: ['en_diseno'],
+    en_diseno: ['en_produccion'],
+    en_produccion: ['completado'],
+    completado: ['entregado']
   };
 
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-
-    // Bloquear orden para evitar condiciones de carrera
-    const orderRes = await client.query('SELECT * FROM orders WHERE id_order = $1 FOR UPDATE', [id]);
-    if (orderRes.rows.length === 0) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Orden no encontrada.' });
-    }
-
-    const order = orderRes.rows[0];
+  return runOrderOperation(req, res, 'avance', async (client, order) => {
     const currentStatus = order.status;
-
     if (currentStatus === 'entregado' || currentStatus === 'cancelado') {
-      await client.query('ROLLBACK');
-      return res.status(400).json({
-        error: `La orden se encuentra en estado terminal "${statusLabel(currentStatus)}" y no admite modificaciones posteriores.`
-      });
+      throw new DomainError(400, 'ORDER_TERMINAL',
+        `La orden se encuentra en estado terminal "${statusLabel(currentStatus)}" y no admite modificaciones posteriores.`);
+    }
+    if (!(validTransitions[currentStatus] || []).includes(normalizedNext)) {
+      throw new DomainError(400, 'INVALID_TRANSITION',
+        `Transición no permitida: no se puede avanzar de "${statusLabel(currentStatus)}" a "${statusLabel(normalizedNext)}".`);
     }
 
-    const allowed = validTransitions[currentStatus] || [];
-    if (!allowed.includes(normalizedNext)) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({
-        error: `Transición no permitida: no se puede avanzar de "${statusLabel(currentStatus)}" a "${statusLabel(normalizedNext)}".`
-      });
-    }
-
-    let criticalWarnings = [];
-    let shortItems = [];
-
-    // HU23: al pasar a 'en_produccion' se descuenta el stock; un faltante requiere confirmación
+    let result = { criticalWarnings: [], shortItems: [], reused: [] };
     if (normalizedNext === 'en_produccion') {
-      const result = await consumeOrderStock(client, order, userId, {
+      result = await stock.enterProduction(client, order, {
+        userId,
         allowNegative: req.body.allow_negative_stock === true,
         reason: `Pase a producción de la orden ${order.order_number}.`
       });
-      criticalWarnings = result.criticalWarnings;
-      shortItems = result.missing;
     }
 
-    // Actualizar estado de la orden
-    const updateRes = await client.query(`
-      UPDATE orders
-      SET status = $1, updated_by = $2, updated_at = CURRENT_TIMESTAMP
-      WHERE id_order = $3
-      RETURNING *;
-    `, [normalizedNext, userId, id]);
+    if (normalizedNext === 'entregado') {
+      const blockers = await stock.deliveryBlockers(client, order);
+      if (blockers.length > 0) {
+        throw new DomainError(409, 'ORDER_STOCK_UNRESOLVED',
+          `La orden ${order.order_number} no puede entregarse: tiene faltantes de stock sin resolver o una conciliación pendiente.`,
+          { lines: blockers });
+      }
+    }
 
-    // Registrar en el historial de estados
-    let historyNote = notes && notes.trim() ? notes.trim() : `Avanzado a ${statusLabel(normalizedNext)}`;
-    if (shortItems.length > 0) {
-      const shortList = shortItems.map(it => `${it.name} (faltaban ${it.missing} ${it.unit})`).join(', ');
+    await client.query(`
+      UPDATE orders SET status = $1, updated_by = $2, updated_at = CURRENT_TIMESTAMP WHERE id_order = $3
+    `, [normalizedNext, userId, order.id_order]);
+
+    let historyNote = typeof notes === 'string' && notes.trim() ? notes.trim() : `Avanzado a ${statusLabel(normalizedNext)}`;
+    if (result.reused.length > 0) {
+      historyNote += ` | Reutiliza unidades conservadas: ${result.reused.map(it => `${stock.fmt(Math.round(it.reused * 100))} ${it.unit} de ${it.name}`).join(', ')}.`;
+    }
+    if (result.shortItems.length > 0) {
+      const shortList = result.shortItems.map(it => `${it.name} (faltan ${stock.fmt(Math.round(it.missing * 100))} ${it.unit})`).join(', ');
       historyNote += ` | Avanzado con faltante de stock confirmado: ${shortList}.`;
     }
-    await client.query(`
-      INSERT INTO order_status_history (id_order, previous_status, new_status, notes, created_by)
-      VALUES ($1, $2, $3, $4, $5);
-    `, [id, currentStatus, normalizedNext, historyNote, userId]);
+    await insertHistory(client, order.id_order, currentStatus, normalizedNext, historyNote, userId);
 
-    await client.query('COMMIT');
-
-    res.json({
-      message: `Orden ${order.order_number} avanzada a ${statusLabel(normalizedNext)} exitosamente.`,
-      order: updateRes.rows[0],
-      critical_warnings: criticalWarnings,
-      short_items: shortItems
-    });
-  } catch (err) {
-    await client.query('ROLLBACK');
-    if (err instanceof ConfirmationRequired) return sendConfirmationRequired(res, err);
-    console.error('Error al cambiar estado de orden:', err);
-    res.status(500).json({ error: err.message || 'Error interno al actualizar estado del pedido.' });
-  } finally {
-    client.release();
-  }
+    return {
+      body: {
+        message: `Orden ${order.order_number} avanzada a ${statusLabel(normalizedNext)} exitosamente.`,
+        critical_warnings: result.criticalWarnings,
+        short_items: result.shortItems,
+        reused_items: result.reused
+      }
+    };
+  });
 });
 
-// POST /api/orders/:id/cancel - Cancelar orden con motivo y restitución de stock (HU24)
+// POST /api/orders/:id/cancel - Cancelar con motivo recomendado (HU24).
+// Desde producción exige el tratamiento por renglón de las unidades respaldadas:
+// treatment: [{ id_order_product, return_qty, conserve_qty, discard_qty }]. El faltante se libera aparte.
 router.post('/:id/cancel', verifyToken, async (req, res) => {
-  const { id } = req.params;
   const reason = typeof req.body.cancellation_reason === 'string' ? req.body.cancellation_reason.trim() : '';
   const userId = req.user.id;
 
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-
-    const orderRes = await client.query('SELECT * FROM orders WHERE id_order = $1 FOR UPDATE', [id]);
-    if (orderRes.rows.length === 0) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Orden no encontrada.' });
-    }
-
-    const order = orderRes.rows[0];
+  return runOrderOperation(req, res, 'cancelacion', async (client, order) => {
     const currentStatus = order.status;
-
     if (currentStatus === 'entregado') {
-      await client.query('ROLLBACK');
-      return res.status(400).json({
-        error: 'No se permite cancelar órdenes de trabajo que ya se encuentren en estado ENTREGADO.'
-      });
+      throw new DomainError(400, 'ORDER_DELIVERED',
+        'No se permite cancelar órdenes de trabajo que ya se encuentren en estado ENTREGADO.');
     }
     if (currentStatus === 'cancelado') {
-      await client.query('ROLLBACK');
-      return res.status(400).json({
-        error: 'La orden ya se encuentra cancelada.'
+      throw new DomainError(400, 'ORDER_ALREADY_CANCELLED', 'La orden ya se encuentra cancelada.');
+    }
+
+    let summary = {};
+    if (PRODUCTION_STATUSES.includes(currentStatus)) {
+      summary = await stock.exitProduction(client, order, {
+        userId,
+        treatment: req.body.treatment,
+        fromDelivered: false,
+        label: `Cancelación de la orden ${order.order_number}`
       });
     }
 
-    // Si ya estaba en 'en_produccion' o 'completado', reponer el stock descontado
-    const refundedItems = (currentStatus === 'en_produccion' || currentStatus === 'completado')
-      ? await restockOrder(client, order, userId, `Cancelación de la orden ${order.order_number}.`)
-      : [];
-
-    // Actualizar orden a 'cancelado' (baja lógica)
-    const updateRes = await client.query(`
+    await client.query(`
       UPDATE orders
       SET status = 'cancelado', cancellation_reason = $1, updated_by = $2, updated_at = CURRENT_TIMESTAMP
       WHERE id_order = $3
-      RETURNING *;
-    `, [reason || null, userId, id]);
+    `, [reason || null, userId, order.id_order]);
 
-    // Registrar en historial
-    await client.query(`
-      INSERT INTO order_status_history (id_order, previous_status, new_status, notes, created_by)
-      VALUES ($1, $2, 'cancelado', $3, $4);
-    `, [id, currentStatus, reason ? `Motivo: ${reason}` : 'Cancelada sin motivo informado.', userId]);
+    const note = (reason ? `Motivo: ${reason}` : 'Cancelada sin motivo informado.') + describeTreatment(summary);
+    await insertHistory(client, order.id_order, currentStatus, 'cancelado', note, userId);
 
-    await client.query('COMMIT');
-
-    res.json({
-      message: `Orden ${order.order_number} cancelada exitosamente.`,
-      order: updateRes.rows[0],
-      refunded_items: refundedItems
-    });
-  } catch (err) {
-    await client.query('ROLLBACK');
-    console.error('Error al cancelar orden:', err);
-    res.status(500).json({ error: err.message || 'Error interno al cancelar la orden de trabajo.' });
-  } finally {
-    client.release();
-  }
+    return {
+      body: {
+        message: `Orden ${order.order_number} cancelada exitosamente.`,
+        refunded_items: summary.refunded || [],
+        released_items: summary.released || [],
+        conserved_items: summary.conserved || [],
+        discarded_items: summary.discarded || [],
+        covered_orders: summary.covered || []
+      }
+    };
+  });
 });
 
-// POST /api/orders/:id/revert - Volver la orden a un estado anterior o reactivar una cancelada.
-// Body: { target_status, reason (opcional), allow_negative_stock }.
-// Si la orden deja de estar en producción reintegra el stock; si una cancelada se reactiva
-// en producción o completado, lo vuelve a descontar.
+// POST /api/orders/:id/revert - Volver a un estado anterior o reactivar una cancelada.
+// Body: { target_status, reason, allow_negative_stock, treatment, workshop_control_confirmed,
+//         conserved_decisions: [{ id_order_product, reuse_qty, return_qty, discard_qty }] }.
 router.post('/:id/revert', verifyToken, async (req, res) => {
-  const { id } = req.params;
   const reason = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
   const requestedTarget = typeof req.body.target_status === 'string' ? req.body.target_status.toLowerCase().trim() : '';
   const userId = req.user.id;
 
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-
-    const orderRes = await client.query('SELECT * FROM orders WHERE id_order = $1 FOR UPDATE', [id]);
-    if (orderRes.rows.length === 0) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Orden no encontrada.' });
-    }
-
-    const order = orderRes.rows[0];
+  return runOrderOperation(req, res, 'retroceso', async (client, order) => {
     const currentStatus = order.status;
     const targets = await getRevertTargets(client, order);
     if (targets.length === 0) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({
-        error: `La orden en estado "${statusLabel(currentStatus)}" no puede volver a un estado anterior.`
-      });
+      throw new DomainError(400, 'REVERT_NOT_ALLOWED',
+        `La orden en estado "${statusLabel(currentStatus)}" no puede volver a un estado anterior.`);
     }
-
-    // Sin destino explícito: el estado inmediato anterior (o el previo a la cancelación)
     const targetStatus = requestedTarget || targets[targets.length - 1];
     if (!targets.includes(targetStatus)) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({
-        error: `La orden en estado "${statusLabel(currentStatus)}" no puede pasar a "${statusLabel(targetStatus)}".`
-      });
+      throw new DomainError(400, 'REVERT_NOT_ALLOWED',
+        `La orden en estado "${statusLabel(currentStatus)}" no puede pasar a "${statusLabel(targetStatus)}".`);
     }
 
     const isReactivation = currentStatus === 'cancelado';
-    const wasConsumed = STOCK_CONSUMED_STATUSES.includes(currentStatus);
-    const willConsume = STOCK_CONSUMED_STATUSES.includes(targetStatus);
+    const wasActive = PRODUCTION_STATUSES.includes(currentStatus);
+    const willBeActive = PRODUCTION_STATUSES.includes(targetStatus);
     const actionText = isReactivation ? 'Reactivación' : 'Retroceso';
+    const label = `${actionText} de la orden ${order.order_number} a ${statusLabel(targetStatus)}`;
 
-    let refundedItems = [];
-    let consumed = { criticalWarnings: [], missing: [] };
-    if (wasConsumed && !willConsume) {
-      refundedItems = await restockOrder(
-        client, order, userId,
-        `${actionText} de la orden ${order.order_number} a ${statusLabel(targetStatus)}.`
-      );
-    } else if (!wasConsumed && willConsume) {
-      consumed = await consumeOrderStock(client, order, userId, {
-        allowNegative: req.body.allow_negative_stock === true,
-        reason: `${actionText} de la orden ${order.order_number} a ${statusLabel(targetStatus)}.`
+    let summary = {};
+    let production = { criticalWarnings: [], shortItems: [], reused: [] };
+    if (isReactivation) {
+      if (order.stock_review_required) {
+        throw new DomainError(409, 'ORDER_STOCK_REVIEW_PENDING',
+          `La orden ${order.order_number} tiene datos de inventario pendientes de conciliación. Un administrador debe conciliarla antes de reactivarla.`);
+      }
+      const lines = await stock.loadOrderLines(client, order.id_order);
+      if (lines.some(l => l.conserved > 0) || (Array.isArray(req.body.conserved_decisions) && req.body.conserved_decisions.length > 0)) {
+        summary = await stock.applyConservedDecision(client, order, {
+          userId, entries: req.body.conserved_decisions, mode: 'reactivation', label
+        });
+      }
+      if (willBeActive) {
+        production = await stock.enterProduction(client, order, {
+          userId, allowNegative: req.body.allow_negative_stock === true, reason: `${label}.`
+        });
+      }
+    } else if (wasActive && !willBeActive) {
+      summary = await stock.exitProduction(client, order, {
+        userId,
+        treatment: req.body.treatment,
+        fromDelivered: currentStatus === 'entregado',
+        workshopConfirmed: req.body.workshop_control_confirmed === true,
+        label
       });
     }
 
-    const updateRes = await client.query(`
+    await client.query(`
       UPDATE orders
       SET status = $1, cancellation_reason = NULL, updated_by = $2, updated_at = CURRENT_TIMESTAMP
       WHERE id_order = $3
-      RETURNING *;
-    `, [targetStatus, userId, id]);
+    `, [targetStatus, userId, order.id_order]);
 
     let historyNote = reason ? `${actionText}: ${reason}` : `${actionText} a ${statusLabel(targetStatus)} sin motivo informado.`;
-    if (consumed.missing.length > 0) {
-      const shortList = consumed.missing.map(it => `${it.name} (faltaban ${it.missing} ${it.unit})`).join(', ');
+    historyNote += describeTreatment(summary);
+    if (production.reused.length > 0) {
+      historyNote += ` | Reutiliza unidades conservadas: ${production.reused.map(it => `${stock.fmt(Math.round(it.reused * 100))} ${it.unit} de ${it.name}`).join(', ')}.`;
+    }
+    if (production.shortItems.length > 0) {
+      const shortList = production.shortItems.map(it => `${it.name} (faltan ${stock.fmt(Math.round(it.missing * 100))} ${it.unit})`).join(', ');
       historyNote += ` | Confirmado con faltante de stock: ${shortList}.`;
     }
-    await client.query(`
-      INSERT INTO order_status_history (id_order, previous_status, new_status, notes, created_by)
-      VALUES ($1, $2, $3, $4, $5);
-    `, [id, currentStatus, targetStatus, historyNote, userId]);
+    await insertHistory(client, order.id_order, currentStatus, targetStatus, historyNote, userId);
 
-    await client.query('COMMIT');
+    return {
+      body: {
+        message: isReactivation
+          ? `Orden ${order.order_number} reactivada en ${statusLabel(targetStatus)}.`
+          : `Orden ${order.order_number} volvió a ${statusLabel(targetStatus)}.`,
+        refunded_items: summary.refunded || [],
+        released_items: summary.released || [],
+        conserved_items: summary.conserved || summary.kept || [],
+        discarded_items: summary.discarded || [],
+        covered_orders: summary.covered || [],
+        critical_warnings: production.criticalWarnings,
+        short_items: production.shortItems,
+        reused_items: production.reused
+      }
+    };
+  });
+});
 
-    res.json({
-      message: isReactivation
-        ? `Orden ${order.order_number} reactivada en ${statusLabel(targetStatus)}.`
-        : `Orden ${order.order_number} volvió a ${statusLabel(targetStatus)}.`,
-      order: updateRes.rows[0],
-      refunded_items: refundedItems,
-      critical_warnings: consumed.criticalWarnings,
-      short_items: consumed.missing
-    });
-  } catch (err) {
-    await client.query('ROLLBACK');
-    if (err instanceof ConfirmationRequired) return sendConfirmationRequired(res, err);
-    console.error('Error al retroceder estado de orden:', err);
-    res.status(500).json({ error: 'Error interno al retroceder el estado de la orden.' });
-  } finally {
-    client.release();
-  }
+// POST /api/orders/:id/conserved-release - Devolver o descartar unidades conservadas de una orden
+// que no está en producción. Body: { lines: [{ id_order_product, return_qty, discard_qty }] }.
+router.post('/:id/conserved-release', verifyToken, async (req, res) => {
+  const userId = req.user.id;
+  return runOrderOperation(req, res, 'liberacion_conservadas', async (client, order) => {
+    if (!NON_ACTIVE_STATUSES.includes(order.status)) {
+      throw new DomainError(409, 'ORDER_IN_PRODUCTION',
+        'Las unidades conservadas se liberan solo mientras la orden no está en producción. Si está en producción ya forman parte de su afectación.');
+    }
+    if (order.stock_review_required) {
+      throw new DomainError(409, 'ORDER_STOCK_REVIEW_PENDING', 'La orden tiene una conciliación de inventario pendiente.');
+    }
+    const label = `Liberación de unidades conservadas de ${order.order_number}`;
+    const summary = await stock.applyConservedDecision(client, order, { userId, entries: req.body.lines, mode: 'release', label });
+    const reason = typeof req.body.reason === 'string' && req.body.reason.trim() ? ` Motivo: ${req.body.reason.trim()}` : '';
+    await insertHistory(client, order.id_order, order.status, order.status, `${label}.${reason}${describeTreatment(summary)}`, userId);
+    return {
+      body: {
+        message: `Se registró la liberación de unidades conservadas de ${order.order_number}.`,
+        refunded_items: summary.refunded,
+        discarded_items: summary.discarded,
+        covered_orders: summary.covered
+      }
+    };
+  });
+});
+
+// POST /api/orders/:id/stock-reconciliation - Conciliación de órdenes anteriores a la corrección (solo Admin).
+// Body: { lines: [{ id_order_product, backed_qty | conserved_qty, balance_reflects }], notes }.
+router.post('/:id/stock-reconciliation', verifyToken, requireAdmin, async (req, res) => {
+  const userId = req.user.id;
+  return runOrderOperation(req, res, 'conciliacion', async (client, order) => {
+    const result = await stock.reconcileOrder(client, order, { userId, entries: req.body.lines, notes: req.body.notes });
+    const notes = typeof req.body.notes === 'string' && req.body.notes.trim() ? ` Nota: ${req.body.notes.trim()}` : '';
+    await insertHistory(client, order.id_order, order.status, order.status,
+      `Conciliación de inventario registrada por administrador.${notes}`, userId);
+    return {
+      body: {
+        message: `Conciliación de inventario de ${order.order_number} registrada.`,
+        covered_orders: result.covered
+      }
+    };
+  });
 });
 
 module.exports = router;

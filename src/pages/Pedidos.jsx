@@ -1,25 +1,29 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
 import {
   Search, Plus, Eye, Pencil, FastForward, Ban, Trash2,
   FileText, AlertTriangle, CheckCircle2, Palette, Cog, Truck, Clock,
-  RotateCcw, X, UserPlus, ArrowRight, ArrowLeft, Save, Info
+  RotateCcw, X, UserPlus, ArrowRight, ArrowLeft, Save, PackageOpen, ClipboardCheck
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import AlertMessage from '../components/AlertMessage';
 import ConfirmModal from '../components/ConfirmModal';
 import StatusBadge from '../components/StatusBadge';
 import Pagination from '../components/Pagination';
+import OrderDetailModal from '../components/OrderDetailModal';
+import StockDistribution from '../components/StockDistribution';
+import { validateDistribution } from '../utils/distribution';
 import usePagination from '../hooks/usePagination';
 import useFlash from '../hooks/useFlash';
 import { useAuth } from '../context/AuthContext';
 import {
-  formatMoney, formatQty, formatDate, formatDateTime, formatStepDate, toInputDate, daysFromToday
+  formatMoney, formatQty, formatDate, formatStepDate, toInputDate, daysFromToday
 } from '../utils/format';
 import {
   STATUS_FLOW, NEXT_STATUS, STATUS_COLORS, statusLabel
 } from '../utils/orderStatus';
+import { newRequestId, toCents } from '../utils/stockLabels';
 import './Pedidos.css';
 
 const PAGE_SIZE = 5;
@@ -27,7 +31,23 @@ const PAGE_SIZE = 5;
 const RECOMMENDED_REASON_LENGTH = 10;
 const IN_PROGRESS_STATUSES = ['pendiente', 'en_diseno', 'en_produccion'];
 const STOCK_CONSUMED_STATUSES = ['en_produccion', 'completado', 'entregado'];
+const NON_ACTIVE_STATUSES = ['pendiente', 'en_diseno', 'cancelado'];
 const STATUS_ICONS = { pendiente: Clock, en_diseno: Palette, en_produccion: Cog, completado: CheckCircle2, entregado: Truck };
+
+const EXIT_FIELDS = [
+  { key: 'return_qty', label: 'Devueltas al stock' },
+  { key: 'conserve_qty', label: 'Conservadas p/ orden' },
+  { key: 'discard_qty', label: 'No utilizables' }
+];
+const REACTIVATION_FIELDS = [
+  { key: 'reuse_qty', label: 'Útiles para retomar' },
+  { key: 'return_qty', label: 'Devueltas al stock' },
+  { key: 'discard_qty', label: 'No utilizables' }
+];
+const RELEASE_FIELDS = [
+  { key: 'return_qty', label: 'Devolver al stock' },
+  { key: 'discard_qty', label: 'Descartar' }
+];
 
 const statusPillStyle = (status) => ({
   background: `${STATUS_COLORS[status]}22`,
@@ -36,6 +56,34 @@ const statusPillStyle = (status) => ({
 });
 
 const EMPTY_QUICK_CLIENT = { name: '', phone: '', email: '' };
+
+// Renglones de la orden con su objetivo (centésimos) para un formulario de distribución
+const linesFor = (items, field) => (items || [])
+  .filter(it => Number(it[field]) > 0)
+  .map(it => ({
+    id_order_product: it.id_order_product,
+    name: it.product_name,
+    unit: it.unit_of_measurement || 'unid.',
+    quantity: toCents(it.quantity),
+    target: toCents(it[field])
+  }));
+
+const fieldErrorsMap = (data) => Object.fromEntries((data?.field_errors || []).map(e => [e.id_order_product, e.message]));
+
+const itemsText = (list = []) => list.map(it => `${formatQty(it.quantity)} ${it.unit} de ${it.name}`).join(', ');
+
+// Resumen de una operación con efecto en inventario para el mensaje final
+const describeStockResult = (data) => {
+  const parts = [];
+  if (data.reused_items?.length) parts.push(`Reutiliza conservadas: ${data.reused_items.map(it => `${formatQty(it.reused)} ${it.unit} de ${it.name}`).join(', ')}.`);
+  if (data.refunded_items?.length) parts.push(`Devuelto al stock: ${itemsText(data.refunded_items)}.`);
+  if (data.conserved_items?.length) parts.push(`Conservado para la orden: ${itemsText(data.conserved_items)}.`);
+  if (data.discarded_items?.length) parts.push(`No utilizable: ${itemsText(data.discarded_items)}.`);
+  if (data.released_items?.length) parts.push(`Faltante liberado (sin unidades físicas): ${itemsText(data.released_items)}.`);
+  if (data.covered_orders?.length) parts.push(`Cubrió faltantes de ${data.covered_orders.map(c => c.order_number).join(', ')}.`);
+  if (data.short_items?.length) parts.push(`Quedó faltante en ${data.short_items.map(it => `${it.name} (${formatQty(it.missing)} ${it.unit})`).join(', ')}: la entrega quedará bloqueada hasta regularizarlo.`);
+  return parts.join(' ');
+};
 
 const Pedidos = () => {
   const navigate = useNavigate();
@@ -69,32 +117,50 @@ const Pedidos = () => {
   const [pastDateWarning, setPastDateWarning] = useState('');
 
   // Ficha Técnica (HU21)
-  const [showDetailModal, setShowDetailModal] = useState(false);
-  const [detailOrder, setDetailOrder] = useState(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [detailError, setDetailError] = useState('');
-  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [detailOrderId, setDetailOrderId] = useState(null);
 
-  // Transición de Estados (HU22)
+  // Transición de Estados (HU22) con tratamiento de inventario
   const [statusTargetOrder, setStatusTargetOrder] = useState(null);
+  const [statusDetail, setStatusDetail] = useState(null);
   const [statusNotes, setStatusNotes] = useState('');
   const [statusAction, setStatusAction] = useState('advance');
-  const [statusHistory, setStatusHistory] = useState([]);
-  const [revertTargets, setRevertTargets] = useState([]);
   const [revertTarget, setRevertTarget] = useState('');
   const [statusError, setStatusError] = useState('');
+  const [statusBlockers, setStatusBlockers] = useState([]);
   const [advancingStatus, setAdvancingStatus] = useState(false);
+  const [statusRequestId, setStatusRequestId] = useState('');
+  const [treatmentValues, setTreatmentValues] = useState({});
+  const [treatmentErrors, setTreatmentErrors] = useState({});
+  const [serverFieldErrors, setServerFieldErrors] = useState({});
+  const [workshopConfirmed, setWorkshopConfirmed] = useState(false);
 
   // Advertencia de Stock Insuficiente (HU23): { order, items, retry } donde retry reenvía con confirmación
   const [missingStockData, setMissingStockData] = useState(null);
   const [forcingStock, setForcingStock] = useState(false);
 
-  // Cancelación de Pedido (HU24)
+  // Cancelación de Pedido (HU24) con tratamiento por renglón
   const [cancelTargetOrder, setCancelTargetOrder] = useState(null);
+  const [cancelDetail, setCancelDetail] = useState(null);
   const [cancelReason, setCancelReason] = useState('');
-  const [cancelRefundItems, setCancelRefundItems] = useState([]);
   const [cancelError, setCancelError] = useState('');
   const [cancellingOrder, setCancellingOrder] = useState(false);
+  const [cancelValues, setCancelValues] = useState({});
+  const [cancelErrors, setCancelErrors] = useState({});
+  const [cancelServerErrors, setCancelServerErrors] = useState({});
+  const [cancelRequestId, setCancelRequestId] = useState('');
+
+  // Liberación de unidades conservadas y conciliación de datos anteriores
+  const [releaseTarget, setReleaseTarget] = useState(null);
+  const [releaseValues, setReleaseValues] = useState({});
+  const [releaseErrors, setReleaseErrors] = useState({});
+  const [releaseError, setReleaseError] = useState('');
+  const [releaseReason, setReleaseReason] = useState('');
+  const [reconcileTarget, setReconcileTarget] = useState(null);
+  const [reconcileValues, setReconcileValues] = useState({});
+  const [reconcileErrors, setReconcileErrors] = useState({});
+  const [reconcileError, setReconcileError] = useState('');
+  const [reconcileNotes, setReconcileNotes] = useState('');
+  const [savingSecondary, setSavingSecondary] = useState(false);
 
   // Alta Rápida de Cliente
   const [showQuickClientModal, setShowQuickClientModal] = useState(false);
@@ -102,19 +168,24 @@ const Pedidos = () => {
   const [quickClientError, setQuickClientError] = useState('');
   const [savingQuickClient, setSavingQuickClient] = useState(false);
 
+  // Al tipear se disparan varias consultas: solo se aplica la respuesta de la más reciente
+  const ordersRequest = useRef(0);
   const fetchOrders = useCallback(async () => {
+    const seq = ++ordersRequest.current;
     setLoading(true);
     try {
       const res = await axios.get('/api/orders', {
         params: { search, status: statusFilter, date_type: dateType, from: fromDate, to: toDate }
       });
+      if (seq !== ordersRequest.current) return;
       setOrders(res.data);
       setPage(1);
     } catch (err) {
+      if (seq !== ordersRequest.current) return;
       console.error(err);
-      showFlash('error', 'Error al consultar las órdenes de trabajo.');
+      showFlash('error', err.response?.data?.error || 'Error al consultar las órdenes de trabajo.');
     } finally {
-      setLoading(false);
+      if (seq === ordersRequest.current) setLoading(false);
     }
   }, [search, statusFilter, dateType, fromDate, toDate, setPage, showFlash]);
 
@@ -170,7 +241,8 @@ const Pedidos = () => {
       delivery_date: toInputDate(suggested),
       observaciones: '',
       items: initialItem ? [initialItem] : [],
-      frozenPrices: {}
+      frozenPrices: {},
+      conserved: {}
     });
     setOrderFormError('');
     setOrderFormNotice('');
@@ -195,12 +267,14 @@ const Pedidos = () => {
       setOrderForm({
         id_order: data.id_order,
         order_number: data.order_number,
+        row_version: data.row_version,
         id_customer: data.id_customer,
         delivery_date: data.delivery_date ? toInputDate(data.delivery_date) : '',
         original_delivery_date: data.delivery_date ? toInputDate(data.delivery_date) : '',
         observaciones: data.observaciones || '',
         items: formattedItems,
-        frozenPrices: Object.fromEntries(formattedItems.map(it => [it.id_product, it.unit_price]))
+        frozenPrices: Object.fromEntries(formattedItems.map(it => [it.id_product, it.unit_price])),
+        conserved: Object.fromEntries(data.items.filter(it => Number(it.conserved_qty) > 0).map(it => [it.id_product, Number(it.conserved_qty)]))
       });
       setOrderFormError('');
       setOrderFormNotice('');
@@ -276,8 +350,9 @@ const Pedidos = () => {
         id_customer: orderForm.id_customer,
         delivery_date: orderForm.delivery_date,
         observaciones: orderForm.observaciones,
-        items: orderForm.items.map(it => ({ id_product: it.id_product, quantity: it.quantity })),
-        confirm_past_date: confirmPastDate
+        items: orderForm.items.map(it => ({ id_product: it.id_product, quantity: Number(it.quantity).toFixed(2) })),
+        confirm_past_date: confirmPastDate,
+        expected_version: isEditingOrder ? orderForm.row_version : undefined
       };
       const res = isEditingOrder
         ? await axios.put(`/api/orders/${orderForm.id_order}`, payload)
@@ -316,6 +391,14 @@ const Pedidos = () => {
       setOrderFormError('Las cantidades deben ser mayores a cero.');
       return;
     }
+    const conservedConflict = Object.entries(orderForm.conserved || {}).find(([idProduct, qty]) => {
+      const item = orderForm.items.find(it => it.id_product === Number(idProduct));
+      return !item || item.quantity < qty;
+    });
+    if (conservedConflict) {
+      setOrderFormError(`Un producto tiene ${formatQty(conservedConflict[1])} unidades conservadas para esta orden: no se puede quitar ni bajar de esa cantidad. Liberalas primero desde el listado.`);
+      return;
+    }
     if (isPastDeliveryDate) {
       setOrderFormError('');
       setPastDateWarning('La fecha estimada de entrega es anterior a hoy. ¿Querés guardar la orden igual?');
@@ -324,77 +407,59 @@ const Pedidos = () => {
     await saveOrder(false);
   };
 
-  // ── Ficha Técnica (HU21) ──
-  const handleOpenDetailModal = async (order) => {
-    setShowDetailModal(true);
-    setDetailOrder(null);
-    setDetailError('');
-    setLoadingDetail(true);
-    try {
-      const res = await axios.get(`/api/orders/${order.id_order}`);
-      setDetailOrder(res.data);
-    } catch (err) {
-      console.error(err);
-      setShowDetailModal(false);
-      showFlash('error', err.response?.data?.error || 'Error al consultar la ficha técnica.');
-    } finally {
-      setLoadingDetail(false);
-    }
-  };
-
-  const handleDownloadPdf = async (orderId, orderNumber) => {
-    setDownloadingPdf(true);
-    setDetailError('');
-    try {
-      const res = await axios.get(`/api/orders/${orderId}/pdf`, { responseType: 'blob' });
-      const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `comprobante-${orderNumber}.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      console.error('Error al descargar PDF:', err);
-      setDetailError('No se pudo generar el comprobante en PDF. Intentá nuevamente.');
-    } finally {
-      setDownloadingPdf(false);
-    }
-  };
-
   // ── Transición de Estados (HU22) ──
+  const loadStatusDetail = async (order) => {
+    const res = await axios.get(`/api/orders/${order.id_order}`);
+    const targets = res.data.revert_targets || [];
+    setStatusDetail(res.data);
+    setRevertTarget(prev => (targets.includes(prev) ? prev : targets[targets.length - 1] || ''));
+    return res.data;
+  };
+
   const handleOpenStatusModal = async (order) => {
     setStatusTargetOrder(order);
+    setStatusDetail(null);
     setStatusNotes('');
     setStatusAction(NEXT_STATUS[order.status] ? 'advance' : 'revert');
-    setStatusHistory([]);
-    setRevertTargets([]);
     setRevertTarget('');
     setStatusError('');
+    setStatusBlockers([]);
+    setTreatmentValues({});
+    setTreatmentErrors({});
+    setServerFieldErrors({});
+    setWorkshopConfirmed(false);
+    setStatusRequestId(newRequestId());
     try {
-      const res = await axios.get(`/api/orders/${order.id_order}`);
-      const targets = res.data.revert_targets || [];
-      setStatusHistory(res.data.history || []);
-      setRevertTargets(targets);
-      setRevertTarget(targets[targets.length - 1] || '');
+      await loadStatusDetail(order);
     } catch (err) {
-      console.error('Error al cargar el historial de estados:', err);
+      console.error('Error al cargar la orden:', err);
+      setStatusError(err.response?.data?.error || 'No se pudo cargar la situación actual de la orden.');
     }
   };
 
-  // Mensaje final tras un cambio de estado: stock reintegrado, crítico o negativo
+  const closeStatusModal = () => {
+    setStatusTargetOrder(null);
+    setStatusDetail(null);
+  };
+
+  // Mensaje final tras un cambio de estado con su efecto sobre el inventario
   const showStatusResult = (data) => {
-    let msg = data.message;
-    if (data.refunded_items?.length > 0) {
-      msg += ` Se reintegró al stock: ${data.refunded_items.map(it => `${formatQty(it.quantity)} ${it.unit} de ${it.name}`).join(', ')}.`;
-    }
-    if (data.critical_warnings?.length > 0) {
-      const detail = data.critical_warnings.map(w => `${w.name} (quedan ${formatQty(w.current_stock)})`).join(', ');
-      showFlash('warning', `${msg} Atención: quedaron en stock crítico ${detail}.`, 10000);
+    const msg = `${data.message} ${describeStockResult(data)}`.trim();
+    if (data.critical_warnings?.length > 0 || data.short_items?.length > 0) {
+      const detail = (data.critical_warnings || []).map(w => `${w.name} (saldo ${formatQty(w.current_stock)})`).join(', ');
+      showFlash('warning', detail ? `${msg} Atención: quedaron en stock crítico ${detail}.` : msg, 12000);
     } else {
-      showFlash('success', msg);
+      showFlash('success', msg, 8000);
     }
+  };
+
+  // Errores de una operación de inventario: campos por renglón, versión vencida o entrega bloqueada
+  const handleStockError = (err, { setError, setFieldErrors, reload }) => {
+    const data = err.response?.data || {};
+    if (data.field_errors) setFieldErrors(fieldErrorsMap(data));
+    if (data.code === 'ORDER_STOCK_UNRESOLVED') setStatusBlockers(data.lines || []);
+    if (data.code === 'STALE_ORDER_STATE' && reload) reload();
+    setError(data.error || 'Error al actualizar la orden.');
   };
 
   // Ejecuta el cambio de estado; si falta stock, abre la advertencia con la opción de confirmar igual
@@ -402,31 +467,67 @@ const Pedidos = () => {
     try {
       const res = await request(false);
       showStatusResult(res.data);
-      setStatusTargetOrder(null);
+      closeStatusModal();
       fetchOrders();
     } catch (err) {
       if (err.response?.data?.code === 'INSUFFICIENT_STOCK') {
-        setStatusTargetOrder(null);
+        closeStatusModal();
         setMissingStockData({
           order,
           items: err.response.data.stock_check || err.response.data.missing,
           retry: request
         });
       } else {
-        setStatusError(err.response?.data?.error || 'Error al cambiar el estado de la orden.');
+        handleStockError(err, {
+          setError: setStatusError,
+          setFieldErrors: setServerFieldErrors,
+          reload: () => { loadStatusDetail(order).catch(() => {}); setStatusRequestId(newRequestId()); }
+        });
       }
     }
   };
 
   const handleConfirmStatusChange = async () => {
     const order = statusTargetOrder;
-    if (!order) return;
+    if (!order || !statusDetail) return;
 
     if (statusAction === 'cancel') {
       const notes = statusNotes;
-      setStatusTargetOrder(null);
+      closeStatusModal();
       await handleOpenCancelModal(order, notes);
       return;
+    }
+
+    const isCancelledOrder = order.status === 'cancelado';
+    const wasActive = STOCK_CONSUMED_STATUSES.includes(order.status);
+    const willBeActive = STOCK_CONSUMED_STATUSES.includes(revertTarget);
+    const body = { reason: statusNotes, expected_version: statusDetail.row_version, request_id: statusRequestId };
+    setServerFieldErrors({});
+
+    if (statusAction === 'revert' && !isCancelledOrder && wasActive && !willBeActive) {
+      const lines = linesFor(statusDetail.items, 'backed_qty');
+      const check = validateDistribution(lines, EXIT_FIELDS, treatmentValues);
+      setTreatmentErrors(check.errors);
+      if (!check.valid) {
+        setStatusError('Revisá la distribución de las unidades respaldadas.');
+        return;
+      }
+      body.treatment = check.payload;
+      body.workshop_control_confirmed = workshopConfirmed;
+    }
+    if (statusAction === 'revert' && isCancelledOrder) {
+      const lines = linesFor(statusDetail.items, 'conserved_qty');
+      if (lines.length > 0) {
+        const check = validateDistribution(lines, REACTIVATION_FIELDS, treatmentValues, {
+          perField: (line, v) => (v.reuse_qty > line.quantity ? 'No se pueden reutilizar más unidades que las pedidas.' : null)
+        });
+        setTreatmentErrors(check.errors);
+        if (!check.valid) {
+          setStatusError('Indicá qué pasa con las unidades conservadas antes de reactivar.');
+          return;
+        }
+        body.conserved_decisions = check.payload;
+      }
     }
 
     setAdvancingStatus(true);
@@ -434,13 +535,13 @@ const Pedidos = () => {
     const notes = statusNotes;
     const request = statusAction === 'revert'
       ? (allowNegative) => axios.post(`/api/orders/${order.id_order}/revert`, {
-        target_status: revertTarget,
-        reason: notes,
-        allow_negative_stock: allowNegative
+        ...body, target_status: revertTarget, allow_negative_stock: allowNegative
       })
       : (allowNegative) => axios.patch(`/api/orders/${order.id_order}/status`, {
         next_status: NEXT_STATUS[order.status],
         notes,
+        expected_version: statusDetail.row_version,
+        request_id: statusRequestId,
         allow_negative_stock: allowNegative
       });
     await runStatusRequest(order, request);
@@ -458,6 +559,7 @@ const Pedidos = () => {
     } catch (err) {
       setMissingStockData(null);
       showFlash('error', err.response?.data?.error || 'Error al cambiar el estado de la orden.');
+      fetchOrders();
     } finally {
       setForcingStock(false);
     }
@@ -467,38 +569,142 @@ const Pedidos = () => {
   const handleOpenCancelModal = async (order, initialReason = '') => {
     if (order.status === 'entregado' || order.status === 'cancelado') return;
     setCancelTargetOrder(order);
+    setCancelDetail(null);
     setCancelReason(initialReason);
-    setCancelRefundItems([]);
     setCancelError('');
-
-    if (order.status === 'en_produccion' || order.status === 'completado') {
-      try {
-        const res = await axios.get(`/api/orders/${order.id_order}`);
-        setCancelRefundItems(res.data.items || []);
-      } catch (err) {
-        console.error('Error al cargar los productos a reintegrar:', err);
-      }
+    setCancelValues({});
+    setCancelErrors({});
+    setCancelServerErrors({});
+    setCancelRequestId(newRequestId());
+    try {
+      const res = await axios.get(`/api/orders/${order.id_order}`);
+      setCancelDetail(res.data);
+    } catch (err) {
+      setCancelError(err.response?.data?.error || 'No se pudo cargar la situación actual de la orden.');
     }
   };
 
   const handleConfirmCancelOrder = async () => {
+    if (!cancelDetail) return;
+    const body = {
+      cancellation_reason: cancelReason,
+      expected_version: cancelDetail.row_version,
+      request_id: cancelRequestId
+    };
+    if (STOCK_CONSUMED_STATUSES.includes(cancelDetail.status)) {
+      const lines = linesFor(cancelDetail.items, 'backed_qty');
+      const check = validateDistribution(lines, EXIT_FIELDS, cancelValues);
+      setCancelErrors(check.errors);
+      if (!check.valid) {
+        setCancelError('Revisá la distribución de las unidades respaldadas.');
+        return;
+      }
+      body.treatment = check.payload;
+    }
     setCancellingOrder(true);
     setCancelError('');
+    setCancelServerErrors({});
     try {
-      const res = await axios.post(`/api/orders/${cancelTargetOrder.id_order}/cancel`, {
-        cancellation_reason: cancelReason
-      });
-      let msg = res.data.message;
-      if (res.data.refunded_items?.length > 0) {
-        msg += ` Se repuso el stock de: ${res.data.refunded_items.map(it => `${formatQty(it.quantity)} ${it.unit} de ${it.name}`).join(', ')}.`;
-      }
-      showFlash('success', msg);
+      const res = await axios.post(`/api/orders/${cancelTargetOrder.id_order}/cancel`, body);
+      showFlash('success', `${res.data.message} ${describeStockResult(res.data)}`.trim(), 8000);
       setCancelTargetOrder(null);
       fetchOrders();
     } catch (err) {
-      setCancelError(err.response?.data?.error || 'Error al cancelar la orden.');
+      handleStockError(err, {
+        setError: setCancelError,
+        setFieldErrors: setCancelServerErrors,
+        reload: () => handleOpenCancelModal(cancelTargetOrder, cancelReason)
+      });
     } finally {
       setCancellingOrder(false);
+    }
+  };
+
+  // ── Liberación de unidades conservadas ──
+  const handleOpenRelease = async (order) => {
+    setReleaseValues({});
+    setReleaseErrors({});
+    setReleaseError('');
+    setReleaseReason('');
+    try {
+      const res = await axios.get(`/api/orders/${order.id_order}`);
+      setReleaseTarget({ order, detail: res.data, requestId: newRequestId() });
+    } catch (err) {
+      showFlash('error', err.response?.data?.error || 'No se pudo cargar la orden.');
+    }
+  };
+
+  const handleConfirmRelease = async () => {
+    const lines = linesFor(releaseTarget.detail.items, 'conserved_qty');
+    const check = validateDistribution(lines, RELEASE_FIELDS, releaseValues, { mode: 'max' });
+    setReleaseErrors(check.errors);
+    if (!check.valid) return;
+    if (!check.payload.some(p => Number(p.return_qty) > 0 || Number(p.discard_qty) > 0)) {
+      setReleaseError('Indicá al menos una cantidad a devolver o descartar.');
+      return;
+    }
+    setSavingSecondary(true);
+    setReleaseError('');
+    try {
+      const res = await axios.post(`/api/orders/${releaseTarget.order.id_order}/conserved-release`, {
+        lines: check.payload,
+        reason: releaseReason,
+        expected_version: releaseTarget.detail.row_version,
+        request_id: releaseTarget.requestId
+      });
+      showFlash('success', `${res.data.message} ${describeStockResult(res.data)}`.trim(), 8000);
+      setReleaseTarget(null);
+      fetchOrders();
+    } catch (err) {
+      handleStockError(err, { setError: setReleaseError, setFieldErrors: setReleaseErrors });
+    } finally {
+      setSavingSecondary(false);
+    }
+  };
+
+  // ── Conciliación de órdenes anteriores a la corrección (Admin) ──
+  const handleOpenReconcile = async (order) => {
+    setReconcileValues({});
+    setReconcileErrors({});
+    setReconcileError('');
+    setReconcileNotes('');
+    try {
+      const res = await axios.get(`/api/orders/${order.id_order}`);
+      setReconcileTarget({ order, detail: res.data, requestId: newRequestId() });
+    } catch (err) {
+      showFlash('error', err.response?.data?.error || 'No se pudo cargar la orden.');
+    }
+  };
+
+  const handleConfirmReconcile = async () => {
+    const detail = reconcileTarget.detail;
+    const isActive = STOCK_CONSUMED_STATUSES.includes(detail.status);
+    const field = isActive ? 'backed_qty' : 'conserved_qty';
+    const lines = linesFor(detail.items, 'quantity');
+    const fields = [{ key: field, label: isActive ? 'Respaldadas' : 'Conservadas' }];
+    const check = validateDistribution(lines, fields, reconcileValues, {
+      mode: 'max',
+      perField: (line) => (['si', 'no'].includes(reconcileValues[line.id_order_product]?.reflects)
+        ? null : 'Indicá si el saldo actual ya descontó estas unidades.')
+    });
+    setReconcileErrors(check.errors);
+    if (!check.valid) return;
+    setSavingSecondary(true);
+    setReconcileError('');
+    try {
+      const res = await axios.post(`/api/orders/${reconcileTarget.order.id_order}/stock-reconciliation`, {
+        lines: check.payload.map(p => ({ ...p, balance_reflects: reconcileValues[p.id_order_product].reflects === 'si' })),
+        notes: reconcileNotes,
+        expected_version: detail.row_version,
+        request_id: reconcileTarget.requestId
+      });
+      showFlash('success', `${res.data.message} ${describeStockResult(res.data)}`.trim(), 8000);
+      setReconcileTarget(null);
+      fetchOrders();
+    } catch (err) {
+      handleStockError(err, { setError: setReconcileError, setFieldErrors: setReconcileErrors });
+    } finally {
+      setSavingSecondary(false);
     }
   };
 
@@ -526,6 +732,11 @@ const Pedidos = () => {
     } finally {
       setSavingQuickClient(false);
     }
+  };
+
+  const updateDistribution = (setter, clearErrors) => (id, field, value) => {
+    setter(prev => ({ ...prev, [id]: { ...(prev[id] || {}), [field]: value } }));
+    if (clearErrors) clearErrors({});
   };
 
   const hasFilters = search || statusFilter !== 'all' || fromDate || toDate;
@@ -621,9 +832,12 @@ const Pedidos = () => {
                 currentOrders.map((ord) => {
                   const isPending = ord.status === 'pendiente';
                   const isTerminal = ord.status === 'entregado' || ord.status === 'cancelado';
-                  const clientName = `${ord.customer_name || ''} ${ord.customer_last_name || ''}`.trim();
+                  const clientName = `${ord.customer_name || ''} ${ord.customer_last_name || ''}`.trim() || 'Cliente no registrado';
                   const daysLeft = daysFromToday(ord.delivery_date);
                   const isOverdue = IN_PROGRESS_STATUSES.includes(ord.status) && daysLeft < 0;
+                  const pendingTotal = Number(ord.stock_pending_total);
+                  const conservedTotal = Number(ord.stock_conserved_total);
+                  const canRelease = conservedTotal > 0 && NON_ACTIVE_STATUSES.includes(ord.status) && !ord.stock_review_required;
 
                   return (
                     <tr key={ord.id_order}>
@@ -639,10 +853,17 @@ const Pedidos = () => {
                         )}
                       </td>
                       <td data-label="Total ($)" className="cell-title">{formatMoney(ord.total_budgeted)}</td>
-                      <td data-label="Estado"><StatusBadge status={ord.status} /></td>
+                      <td data-label="Estado">
+                        <StatusBadge status={ord.status} />
+                        <div className="stock-tags">
+                          {ord.stock_review_required && <span className="stock-tag stock-tag-review">Conciliación pendiente</span>}
+                          {pendingTotal > 0 && <span className="stock-tag stock-tag-short">Faltante {formatQty(pendingTotal)}</span>}
+                          {conservedTotal > 0 && <span className="stock-tag stock-tag-kept">Conservadas {formatQty(conservedTotal)}</span>}
+                        </div>
+                      </td>
                       <td className="col-right">
                         <div className="row-actions">
-                          <button onClick={() => handleOpenDetailModal(ord)} className="btn-action-icon btn-action-view" title="Ver Ficha Técnica">
+                          <button onClick={() => setDetailOrderId(ord.id_order)} className="btn-action-icon btn-action-view" title="Ver Ficha Técnica">
                             <Eye size={16} />
                           </button>
                           {isPending && (
@@ -665,6 +886,16 @@ const Pedidos = () => {
                               title={NEXT_STATUS[ord.status] ? `Cambiar estado (próximo: ${statusLabel(NEXT_STATUS[ord.status])})` : 'Cambiar estado (volver a un estado anterior)'}
                             >
                               <FastForward size={16} />
+                            </button>
+                          )}
+                          {canRelease && (
+                            <button onClick={() => handleOpenRelease(ord)} className="btn-action-icon btn-action-stock" title="Liberar unidades conservadas">
+                              <PackageOpen size={15} />
+                            </button>
+                          )}
+                          {isAdmin && ord.stock_review_required && (
+                            <button onClick={() => handleOpenReconcile(ord)} className="btn-action-icon btn-action-edit" title="Conciliar inventario">
+                              <ClipboardCheck size={15} />
                             </button>
                           )}
                           {!isTerminal && (
@@ -699,6 +930,12 @@ const Pedidos = () => {
                 <div className="modal-body">
                   <AlertMessage type="error">{orderFormError}</AlertMessage>
                   <AlertMessage type="success" onClose={() => setOrderFormNotice('')}>{orderFormNotice}</AlertMessage>
+                  {Object.keys(orderForm.conserved || {}).length > 0 && (
+                    <AlertMessage type="info">
+                      Esta orden tiene unidades conservadas de una producción anterior. Al volver a producción se reutilizan sin nuevo descuento.
+                      No se puede quitar ese producto ni bajar su cantidad por debajo de lo conservado.
+                    </AlertMessage>
+                  )}
 
                   <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '14px' }}>
                     <div className="form-group">
@@ -778,50 +1015,61 @@ const Pedidos = () => {
                             </td>
                           </tr>
                         ) : (
-                          orderForm.items.map((it, idx) => (
-                            <tr key={idx}>
-                              <td>
-                                <select
-                                  className="form-control"
-                                  style={{ padding: '6px 10px', fontSize: '13px', width: '100%', minWidth: '200px' }}
-                                  value={it.id_product}
-                                  onChange={(e) => handleProductChange(idx, e.target.value)}
-                                >
-                                  {!productsCatalog.some(p => p.id_product === it.id_product) && (
-                                    <option value={it.id_product}>{it.name} (inactivo)</option>
-                                  )}
-                                  {productsCatalog.map(p => (
-                                    <option
-                                      key={p.id_product}
-                                      value={p.id_product}
-                                      disabled={p.id_product !== it.id_product && orderForm.items.some(other => other.id_product === p.id_product)}
-                                    >
-                                      {p.name} ({formatMoney(p.price)})
-                                    </option>
-                                  ))}
-                                </select>
-                              </td>
-                              <td className="col-right">
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  min="0.01"
-                                  className="form-control"
-                                  style={{ padding: '6px 10px', textAlign: 'right', fontSize: '13px', width: '100%' }}
-                                  value={it.quantity}
-                                  onChange={(e) => handleQuantityChange(idx, e.target.value)}
-                                />
-                              </td>
-                              <td style={{ color: '#94a3b8' }}>{it.unit_of_measurement}</td>
-                              <td className="col-right" style={{ color: '#ffffff' }}>{formatMoney(it.unit_price)}</td>
-                              <td className="col-right" style={{ fontWeight: 600, color: '#a5b4fc' }}>{formatMoney(it.subtotal)}</td>
-                              <td style={{ textAlign: 'center' }}>
-                                <button type="button" onClick={() => handleRemoveItemRow(idx)} className="btn-action-icon btn-action-cancel" title="Quitar producto">
-                                  <Trash2 size={15} />
-                                </button>
-                              </td>
-                            </tr>
-                          ))
+                          orderForm.items.map((it, idx) => {
+                            const conserved = orderForm.conserved?.[it.id_product];
+                            return (
+                              <tr key={idx}>
+                                <td>
+                                  <select
+                                    className="form-control"
+                                    style={{ padding: '6px 10px', fontSize: '13px', width: '100%', minWidth: '200px' }}
+                                    value={it.id_product}
+                                    onChange={(e) => handleProductChange(idx, e.target.value)}
+                                    disabled={Boolean(conserved)}
+                                  >
+                                    {!productsCatalog.some(p => p.id_product === it.id_product) && (
+                                      <option value={it.id_product}>{it.name} (inactivo)</option>
+                                    )}
+                                    {productsCatalog.map(p => (
+                                      <option
+                                        key={p.id_product}
+                                        value={p.id_product}
+                                        disabled={p.id_product !== it.id_product && orderForm.items.some(other => other.id_product === p.id_product)}
+                                      >
+                                        {p.name} ({formatMoney(p.price)})
+                                      </option>
+                                    ))}
+                                  </select>
+                                  {conserved && <span className="form-hint">Conservadas: {formatQty(conserved)} {it.unit_of_measurement}</span>}
+                                </td>
+                                <td className="col-right">
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min={conserved || '0.01'}
+                                    className="form-control"
+                                    style={{ padding: '6px 10px', textAlign: 'right', fontSize: '13px', width: '100%' }}
+                                    value={it.quantity}
+                                    onChange={(e) => handleQuantityChange(idx, e.target.value)}
+                                  />
+                                </td>
+                                <td style={{ color: '#94a3b8' }}>{it.unit_of_measurement}</td>
+                                <td className="col-right" style={{ color: '#ffffff' }}>{formatMoney(it.unit_price)}</td>
+                                <td className="col-right" style={{ fontWeight: 600, color: '#a5b4fc' }}>{formatMoney(it.subtotal)}</td>
+                                <td style={{ textAlign: 'center' }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveItemRow(idx)}
+                                    className="btn-action-icon btn-action-cancel"
+                                    title={conserved ? 'Tiene unidades conservadas: liberalas antes de quitar el renglón' : 'Quitar producto'}
+                                    disabled={Boolean(conserved)}
+                                  >
+                                    <Trash2 size={15} />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })
                         )}
                       </tbody>
                     </table>
@@ -846,142 +1094,12 @@ const Pedidos = () => {
         )}
 
         {/* MODAL 2: FICHA TÉCNICA DE ORDEN (HU21) */}
-        {showDetailModal && (
-          <div className="modal-overlay">
-            <div className="modal-content" style={{ maxWidth: '750px' }}>
-              <div className="modal-header">
-                <div>
-                  <h3 className="modal-title">Ficha Técnica: {detailOrder ? detailOrder.order_number : 'Cargando...'}</h3>
-                  {detailOrder && <div style={{ marginTop: '4px' }}><StatusBadge status={detailOrder.status} /></div>}
-                </div>
-                <button onClick={() => setShowDetailModal(false)} className="close-btn" title="Cerrar">
-                  <X size={20} />
-                </button>
-              </div>
-
-              <div className="modal-body">
-                <AlertMessage type="error">{detailError}</AlertMessage>
-                {loadingDetail || !detailOrder ? (
-                  <p style={{ textAlign: 'center', padding: '30px', color: '#94a3b8' }}>Cargando ficha técnica...</p>
-                ) : (
-                  <>
-                    <div className="detail-card">
-                      <div className="detail-grid">
-                        <div>
-                          <div className="detail-label">Cliente:</div>
-                          <div className="detail-value">{detailOrder.customer_name} {detailOrder.customer_last_name}</div>
-                        </div>
-                        <div>
-                          <div className="detail-label">Fecha Emisión:</div>
-                          <div className="detail-value">{formatDateTime(detailOrder.creation_date)}</div>
-                        </div>
-                        <div>
-                          <div className="detail-label">Teléfono:</div>
-                          <div className="detail-value">{detailOrder.customer_phone || 'No registrado'}</div>
-                        </div>
-                        <div>
-                          <div className="detail-label">Fecha Entrega Estimada:</div>
-                          <div className="detail-value" style={{ color: '#c4b5fd', fontWeight: 600 }}>{formatDate(detailOrder.delivery_date)}</div>
-                        </div>
-                        <div>
-                          <div className="detail-label">Email:</div>
-                          <div className="detail-value">{detailOrder.customer_email || 'No registrado'}</div>
-                        </div>
-                        <div>
-                          <div className="detail-label">Registrado por:</div>
-                          <div className="detail-value">{detailOrder.creator_username || 'Sistema'}</div>
-                        </div>
-                      </div>
-
-                      {detailOrder.observaciones && (
-                        <div style={{ borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: '10px' }}>
-                          <div className="detail-label">Observaciones:</div>
-                          <div className="detail-value" style={{ fontSize: '13px', color: '#cbd5e1' }}>{detailOrder.observaciones}</div>
-                        </div>
-                      )}
-
-                      {detailOrder.status === 'cancelado' && (
-                        <AlertMessage type="error">
-                          <strong>Motivo de cancelación:</strong> {detailOrder.cancellation_reason}
-                        </AlertMessage>
-                      )}
-                    </div>
-
-                    <div>
-                      <div className="section-title">Trazabilidad y Línea de Tiempo de Taller:</div>
-                      <div className="history-list">
-                        {detailOrder.history?.length > 0 ? (
-                          detailOrder.history.map((h) => (
-                            <div key={h.id_history} className="history-row">
-                              <div className="history-status" style={{ color: STATUS_COLORS[h.new_status] || '#c084fc' }}>
-                                {statusLabel(h.new_status)}
-                              </div>
-                              <div className="history-notes">{h.notes}</div>
-                              <div className="history-meta">
-                                {formatDateTime(h.created_at)}
-                                {h.author_name && <div>{h.author_name}</div>}
-                              </div>
-                            </div>
-                          ))
-                        ) : (
-                          <span style={{ fontSize: '13px', color: '#64748b' }}>Sin eventos adicionales registrados.</span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div>
-                      <div className="section-title">Desglose de Productos Solicitados:</div>
-                      <div className="mini-table-wrap">
-                        <table className="mini-table" style={{ minWidth: '600px' }}>
-                          <thead>
-                            <tr>
-                              <th>#</th>
-                              <th>PRODUCTO</th>
-                              <th className="col-right">CANTIDAD</th>
-                              <th>UNIDAD</th>
-                              <th className="col-right">PRECIO UNIT. HISTÓRICO</th>
-                              <th className="col-right">SUBTOTAL</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {detailOrder.items?.map((it, idx) => (
-                              <tr key={it.id_order_product}>
-                                <td>{idx + 1}</td>
-                                <td className="cell-title">{it.product_name}</td>
-                                <td className="col-right">{formatQty(it.quantity)}</td>
-                                <td>{it.unit_of_measurement}</td>
-                                <td className="col-right">{formatMoney(it.unit_price_applied)}</td>
-                                <td className="col-right" style={{ fontWeight: 600, color: '#a5b4fc' }}>{formatMoney(it.subtotal)}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-
-                    <div className="total-box">
-                      <span className="total-box-label">Total Presupuestado:</span>
-                      <div className="total-box-value">{formatMoney(detailOrder.total_budgeted)}</div>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              <div className="modal-footer modal-footer-split">
-                <button
-                  type="button"
-                  onClick={() => handleDownloadPdf(detailOrder.id_order, detailOrder.order_number)}
-                  className="btn-primary"
-                  disabled={downloadingPdf || !detailOrder}
-                  style={{ background: 'linear-gradient(135deg, #4f46e5, #7c3aed)' }}
-                >
-                  <FileText size={16} />
-                  {downloadingPdf ? 'Generando PDF...' : 'Descargar Comprobante PDF'}
-                </button>
-                <button type="button" onClick={() => setShowDetailModal(false)} className="btn-secondary">Cerrar Vista</button>
-              </div>
-            </div>
-          </div>
+        {detailOrderId && (
+          <OrderDetailModal
+            orderId={detailOrderId}
+            onClose={() => setDetailOrderId(null)}
+            onLoadError={(message) => { setDetailOrderId(null); showFlash('error', message); }}
+          />
         )}
 
         {/* MODAL 3: TRANSICIÓN DE ESTADOS DE TALLER (HU22) */}
@@ -995,26 +1113,38 @@ const Pedidos = () => {
           const notesLength = statusNotes.trim().length;
           const isRevert = statusAction === 'revert';
           const shortReason = (isRevert || statusAction === 'cancel') && notesLength < RECOMMENDED_REASON_LENGTH;
-          const confirmDisabled = advancingStatus || (isRevert && !revertTarget);
+          const statusHistory = statusDetail?.history || [];
+          const revertTargets = statusDetail?.revert_targets || [];
+          const items = statusDetail?.items || [];
 
           const wasConsumed = STOCK_CONSUMED_STATUSES.includes(currentStatus);
           const willConsume = STOCK_CONSUMED_STATUSES.includes(revertTarget);
+          const needsTreatment = isRevert && !isCancelled && wasConsumed && !willConsume;
+          const conservedLines = linesFor(items, 'conserved_qty');
+          const needsConservedDecision = isRevert && isCancelled && conservedLines.length > 0;
+          const pendingLines = linesFor(items, 'pending_qty');
+          const blockers = statusBlockers.length > 0 ? statusBlockers : (statusDetail?.delivery_blockers || []);
+          const deliveryBlocked = statusAction === 'advance' && next === 'entregado' && blockers.length > 0;
+          const reviewBlocked = statusDetail?.stock_review_required && (needsTreatment || (isRevert && isCancelled) || (statusAction === 'advance' && next === 'entregado'));
+          const confirmDisabled = advancingStatus || !statusDetail || (isRevert && !revertTarget) || deliveryBlocked || reviewBlocked;
+
           let revertNote = `La orden pasa a ${statusLabel(revertTarget)}. El stock no se modifica.`;
-          if (wasConsumed && !willConsume) {
-            revertNote = `La orden pasa a ${statusLabel(revertTarget)} y se reintegra al stock lo que se descontó al pasar a Producción. Al volver a avanzar se descontará de nuevo.`;
-          } else if (!wasConsumed && willConsume) {
-            revertNote = `La orden se reactiva en ${statusLabel(revertTarget)} y se vuelve a descontar del stock lo requerido.`;
+          if (needsTreatment) {
+            revertNote = `La orden sale de producción hacia ${statusLabel(revertTarget)}. Indicá qué pasa con cada unidad respaldada; nada vuelve al stock sin tu confirmación.`;
+            if (pendingLines.length > 0) revertNote += ' El faltante sin cobertura se libera aparte: no son unidades físicas.';
+          } else if (isCancelled && willConsume) {
+            revertNote = `La orden se reactiva en ${statusLabel(revertTarget)}: se reutilizan las conservadas útiles y se afecta al stock solo el resto de la demanda.`;
           } else if (isCancelled) {
-            revertNote = `La orden se reactiva en ${statusLabel(revertTarget)}. El stock no se modifica.`;
+            revertNote = `La orden se reactiva en ${statusLabel(revertTarget)}. Las conservadas útiles se aplicarán una sola vez al volver a producción.`;
           }
           if (revertTarget === 'pendiente') revertNote += ' Podrá editarse nuevamente.';
 
           return (
             <div className="modal-overlay">
-              <div className="modal-content" style={{ maxWidth: '600px' }}>
+              <div className="modal-content" style={{ maxWidth: '720px' }}>
                 <div className="modal-header">
                   <h3 className="modal-title">Actualizar Estado: {statusTargetOrder.order_number}</h3>
-                  <button onClick={() => setStatusTargetOrder(null)} className="close-btn" title="Cerrar">
+                  <button onClick={closeStatusModal} className="close-btn" title="Cerrar">
                     <X size={20} />
                   </button>
                 </div>
@@ -1025,6 +1155,7 @@ const Pedidos = () => {
                       Esta orden está CANCELADA. Podés reactivarla en el estado que tenía al cancelarse o en uno anterior.
                     </AlertMessage>
                   )}
+                  {!statusDetail && !statusError && <p className="form-hint">Cargando situación actual de la orden...</p>}
 
                   <div className="stepper-timeline">
                     {STATUS_FLOW.map((st, i) => {
@@ -1032,7 +1163,7 @@ const Pedidos = () => {
                       const isCurrent = i === currentIndex;
                       const isNext = i === currentIndex + 1;
                       // Si la orden retrocedió, se toma la última vez que alcanzó cada paso
-                      const reachedAt = [...statusHistory].reverse().find(h => h.new_status === st)?.created_at;
+                      const reachedAt = [...statusHistory].reverse().find(hItem => hItem.new_status === st)?.created_at;
                       const caption = isCurrent ? 'Paso Actual' : isNext ? 'Próximo Paso' : isPast && reachedAt ? formatStepDate(reachedAt) : '';
                       return (
                         <div key={st} className={`stepper-step ${isPast ? 'completed' : isCurrent ? 'active' : ''}`}>
@@ -1051,7 +1182,7 @@ const Pedidos = () => {
 
                     {next && (
                       <label className="status-option">
-                        <input type="radio" name="status-action" checked={statusAction === 'advance'} onChange={() => setStatusAction('advance')} />
+                        <input type="radio" name="status-action" checked={statusAction === 'advance'} onChange={() => { setStatusAction('advance'); setStatusError(''); }} />
                         <span>Avanzar orden a:</span>
                         <span className="status-option-pill" style={statusPillStyle(next)}>
                           {NextIcon ? <NextIcon size={14} /> : <ArrowRight size={14} />} {statusLabel(next)}
@@ -1061,14 +1192,15 @@ const Pedidos = () => {
 
                     {revertTargets.length > 0 && (
                       <label className="status-option">
-                        <input type="radio" name="status-action" checked={isRevert} onChange={() => setStatusAction('revert')} />
+                        <input type="radio" name="status-action" checked={isRevert} onChange={() => { setStatusAction('revert'); setStatusError(''); }} />
                         <span>{isCancelled ? 'Reactivar orden en:' : 'Volver orden a:'}</span>
                         <span className="status-option-pill" style={statusPillStyle(revertTarget || 'pendiente')}>
                           {isCancelled ? <RotateCcw size={14} /> : <ArrowLeft size={14} />}
                           {revertTargets.length > 1 ? (
                             <select
                               value={revertTarget}
-                              onChange={(e) => { setRevertTarget(e.target.value); setStatusAction('revert'); }}
+                              aria-label="Estado destino"
+                              onChange={(e) => { setRevertTarget(e.target.value); setStatusAction('revert'); setTreatmentErrors({}); setStatusError(''); }}
                               style={{ background: 'transparent', border: 'none', color: 'inherit', font: 'inherit', cursor: 'pointer' }}
                             >
                               {[...revertTargets].reverse().map(st => (
@@ -1082,7 +1214,7 @@ const Pedidos = () => {
 
                     {canCancel && (
                       <label className="status-option">
-                        <input type="radio" name="status-action" checked={statusAction === 'cancel'} onChange={() => setStatusAction('cancel')} />
+                        <input type="radio" name="status-action" checked={statusAction === 'cancel'} onChange={() => { setStatusAction('cancel'); setStatusError(''); }} />
                         <span>Cancelar orden de trabajo</span>
                         <span className="status-option-pill" style={statusPillStyle('cancelado')}>
                           <Ban size={14} /> CANCELAR
@@ -1093,7 +1225,32 @@ const Pedidos = () => {
                     {statusAction === 'advance' && next === 'en_produccion' && (
                       <div className="status-option-note">
                         <AlertMessage type="info">
-                          Al avanzar a Producción, el sistema verificará y descontará automáticamente del inventario las cantidades requeridas de cada producto.
+                          Al avanzar a Producción se afectan al stock las cantidades de cada producto.
+                          {conservedLines.length > 0 && ` Se reutilizan sin nuevo descuento las conservadas: ${conservedLines.map(l => `${formatQty(l.target / 100)} ${l.unit} de ${l.name}`).join(', ')}.`}
+                          {' '}Si no alcanza el saldo, se pedirá confirmación.
+                        </AlertMessage>
+                      </div>
+                    )}
+
+                    {deliveryBlocked && (
+                      <div className="status-option-note">
+                        <AlertMessage type="error">
+                          <strong>No se puede entregar todavía.</strong>
+                          <ul className="compact-list">
+                            {blockers.map((b, i) => <li key={b.id_order_product || i}>{b.message}</li>)}
+                          </ul>
+                          {isAdmin
+                            ? 'Regularizalo con una carga real o un conteo de unidades libres en Productos, o conciliá la orden.'
+                            : 'Avisale a un administrador para que registre la carga o concilie la orden.'}
+                        </AlertMessage>
+                      </div>
+                    )}
+
+                    {reviewBlocked && !deliveryBlocked && (
+                      <div className="status-option-note">
+                        <AlertMessage type="warning">
+                          Esta orden tiene datos de inventario anteriores a la corrección pendientes de conciliación.
+                          {isAdmin ? ' Usá «Conciliar inventario» en el listado antes de esta operación.' : ' Un administrador debe conciliarla antes de esta operación.'}
                         </AlertMessage>
                       </div>
                     )}
@@ -1112,6 +1269,66 @@ const Pedidos = () => {
                       </div>
                     )}
                   </div>
+
+                  {needsTreatment && !reviewBlocked && (
+                    <div className="treatment-block">
+                      <div className="section-title">Tratamiento de las unidades respaldadas</div>
+                      {linesFor(items, 'backed_qty').length > 0 ? (
+                        <StockDistribution
+                          lines={linesFor(items, 'backed_qty')}
+                          fields={EXIT_FIELDS}
+                          values={treatmentValues}
+                          onChange={updateDistribution(setTreatmentValues, setServerFieldErrors)}
+                          errors={treatmentErrors}
+                          serverErrors={serverFieldErrors}
+                          targetLabel="Respaldadas"
+                        />
+                      ) : (
+                        <p className="form-hint">No hay unidades respaldadas para distribuir.</p>
+                      )}
+                      {pendingLines.length > 0 && (
+                        <p className="form-hint">
+                          Faltante que se libera (compromiso sin unidades): {pendingLines.map(l => `${formatQty(l.target / 100)} ${l.unit} de ${l.name}`).join(', ')}.
+                        </p>
+                      )}
+                      <p className="form-hint">
+                        Devueltas: vuelven al stock general para otros pedidos. Conservadas: quedan fuera del stock para retomar esta orden.
+                        No utilizables: consumidas, dañadas o perdidas; no vuelven al inventario.
+                      </p>
+                      {currentStatus === 'entregado' && (
+                        <label className="checkbox-row">
+                          <input type="checkbox" checked={workshopConfirmed} onChange={(e) => setWorkshopConfirmed(e.target.checked)} />
+                          <span>Confirmo que las unidades devueltas o conservadas están efectivamente bajo control del taller (devolución del cliente).</span>
+                        </label>
+                      )}
+                    </div>
+                  )}
+
+                  {needsConservedDecision && !reviewBlocked && (
+                    <div className="treatment-block">
+                      <div className="section-title">Trabajo conservado de la cancelación</div>
+                      <StockDistribution
+                        lines={conservedLines}
+                        fields={REACTIVATION_FIELDS}
+                        values={treatmentValues}
+                        onChange={updateDistribution(setTreatmentValues, setServerFieldErrors)}
+                        errors={treatmentErrors}
+                        serverErrors={serverFieldErrors}
+                        targetLabel="Conservadas"
+                        extraColumn={{
+                          label: 'A producir/afectar',
+                          render: (line, row) => {
+                            const reuse = Number(String(row.reuse_qty || '0').replace(',', '.')) || 0;
+                            return `${formatQty(Math.max(line.quantity / 100 - reuse, 0))} ${line.unit}`;
+                          }
+                        }}
+                      />
+                      <p className="form-hint">
+                        Las útiles no se vuelven a descontar. El resto de la demanda se afecta al volver a producción.
+                        Las no utilizables no generan reintegro.
+                      </p>
+                    </div>
+                  )}
 
                   <div className="form-group">
                     <label>
@@ -1139,7 +1356,7 @@ const Pedidos = () => {
                 </div>
 
                 <div className="modal-footer">
-                  <button type="button" onClick={() => setStatusTargetOrder(null)} className="btn-secondary">Cancelar</button>
+                  <button type="button" onClick={closeStatusModal} className="btn-secondary">Cancelar</button>
                   <button type="button" onClick={handleConfirmStatusChange} className="btn-primary" disabled={confirmDisabled}>
                     {advancingStatus ? 'Guardando...' : 'Confirmar Cambio'}
                   </button>
@@ -1150,160 +1367,303 @@ const Pedidos = () => {
         })()}
 
         {/* MODAL 4: ALERTA DE STOCK INSUFICIENTE (HU23) */}
-        {missingStockData && (
-          <div className="modal-overlay">
-            <div className="modal-content modal-danger" style={{ maxWidth: '600px' }}>
-              <div className="modal-header">
-                <h3 className="modal-title modal-title-icon">
-                  <AlertTriangle size={22} /> ADVERTENCIA: STOCK DE PRODUCTO INSUFICIENTE
-                </h3>
-                <button onClick={() => setMissingStockData(null)} className="close-btn" title="Cerrar" disabled={forcingStock}>
-                  <X size={20} />
-                </button>
-              </div>
-
-              <div className="modal-body">
-                <p>
-                  La orden <strong>{missingStockData.order?.order_number}</strong> no tiene stock suficiente para pasar a <strong>[ EN PRODUCCIÓN ]</strong>:
-                </p>
-
-                <div className="stock-alert-box">
-                  <table className="missing-table">
-                    <thead>
-                      <tr>
-                        <th>PRODUCTO</th>
-                        <th style={{ textAlign: 'right' }}>STOCK ACTUAL</th>
-                        <th style={{ textAlign: 'right' }}>REQUERIDO</th>
-                        <th style={{ textAlign: 'right' }}>DIFERENCIA FALTANTE</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {missingStockData.items.map((m) => {
-                        const unit = m.unit ? ` ${m.unit}` : '';
-                        return (
-                          <tr key={m.id_product}>
-                            <td style={{ fontWeight: 600, color: '#ffffff' }}>{m.name}</td>
-                            <td style={{ textAlign: 'right' }}>{formatQty(m.current_stock)}{unit}</td>
-                            <td style={{ textAlign: 'right' }}>{formatQty(m.required)}{unit}</td>
-                            <td style={{ textAlign: 'right' }}>
-                              {m.missing > 0 ? (
-                                <span className="missing-bad" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}>
-                                  <AlertTriangle size={13} /> Faltan {formatQty(m.missing)}{unit}
-                                </span>
-                              ) : (
-                                <span className="missing-ok" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                  <CheckCircle2 size={13} /> OK
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+        {missingStockData && (() => {
+          const showReuse = missingStockData.items.some(m => Number(m.reused) > 0);
+          return (
+            <div className="modal-overlay">
+              <div className="modal-content modal-danger" style={{ maxWidth: '640px' }}>
+                <div className="modal-header">
+                  <h3 className="modal-title modal-title-icon">
+                    <AlertTriangle size={22} /> ADVERTENCIA: STOCK DE PRODUCTO INSUFICIENTE
+                  </h3>
+                  <button onClick={() => setMissingStockData(null)} className="close-btn" title="Cerrar" disabled={forcingStock}>
+                    <X size={20} />
+                  </button>
                 </div>
 
-                <AlertMessage type="warning">
-                  Si avanzás igual, se descuenta todo lo requerido y el stock de los productos faltantes queda en negativo hasta que se registre la carga. Queda anotado en el historial de la orden y en el de stock.
-                </AlertMessage>
-                <p className="form-hint" style={{ fontSize: '13px' }}>
-                  {isAdmin
-                    ? 'También podés registrar primero la carga de stock en el módulo de Productos.'
-                    : 'Avisale a un administrador para que registre la carga de stock en el módulo de Productos.'}
-                </p>
-              </div>
+                <div className="modal-body">
+                  <p>
+                    La orden <strong>{missingStockData.order?.order_number}</strong> no tiene stock suficiente para pasar a <strong>[ EN PRODUCCIÓN ]</strong>:
+                  </p>
 
-              <div className="modal-footer modal-footer-split">
-                {isAdmin ? (
+                  <div className="stock-alert-box mini-table-wrap">
+                    <table className="missing-table">
+                      <thead>
+                        <tr>
+                          <th>PRODUCTO</th>
+                          <th style={{ textAlign: 'right' }}>SALDO NETO</th>
+                          {showReuse && <th style={{ textAlign: 'right' }}>REUTILIZA</th>}
+                          <th style={{ textAlign: 'right' }}>A AFECTAR</th>
+                          <th style={{ textAlign: 'right' }}>FALTANTE</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {missingStockData.items.map((m) => {
+                          const unit = m.unit ? ` ${m.unit}` : '';
+                          return (
+                            <tr key={m.id_product}>
+                              <td style={{ fontWeight: 600, color: '#ffffff' }}>{m.name}</td>
+                              <td style={{ textAlign: 'right' }}>{formatQty(m.current_stock)}{unit}</td>
+                              {showReuse && <td style={{ textAlign: 'right' }}>{formatQty(m.reused)}{unit}</td>}
+                              <td style={{ textAlign: 'right' }}>{formatQty(m.required)}{unit}</td>
+                              <td style={{ textAlign: 'right' }}>
+                                {m.missing > 0 ? (
+                                  <span className="missing-bad" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}>
+                                    <AlertTriangle size={13} /> Faltan {formatQty(m.missing)}{unit}
+                                  </span>
+                                ) : (
+                                  <span className="missing-ok" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                    <CheckCircle2 size={13} /> OK
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <AlertMessage type="warning">
+                    «Avanzar igual» registra el faltante y no genera existencias: el saldo neto puede quedar negativo.
+                    La orden podrá completarse, pero no entregarse hasta que una carga real o un conteo de unidades libres respalde lo que falta.
+                  </AlertMessage>
+                  <p className="form-hint" style={{ fontSize: '13px' }}>
+                    {isAdmin
+                      ? 'También podés registrar primero la carga de stock en el módulo de Productos.'
+                      : 'Avisale a un administrador para que registre la carga de stock en el módulo de Productos.'}
+                  </p>
+                </div>
+
+                <div className="modal-footer modal-footer-split">
+                  {isAdmin ? (
+                    <button
+                      type="button"
+                      onClick={() => { setMissingStockData(null); navigate('/productos'); }}
+                      className="btn-secondary"
+                      disabled={forcingStock}
+                    >
+                      Ir a Productos
+                    </button>
+                  ) : <span />}
+                  <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                    <button type="button" onClick={() => setMissingStockData(null)} className="btn-secondary" disabled={forcingStock}>
+                      Cancelar
+                    </button>
+                    <button type="button" onClick={handleForceStockAdvance} className="btn-primary btn-danger" disabled={forcingStock}>
+                      {forcingStock ? 'Guardando...' : 'Avanzar igual'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* MODAL 5: CANCELACIÓN DE PEDIDO Y TRATAMIENTO DE INVENTARIO (HU24) */}
+        {cancelTargetOrder && (() => {
+          const detail = cancelDetail;
+          const inProduction = detail && STOCK_CONSUMED_STATUSES.includes(detail.status);
+          const backedLines = linesFor(detail?.items, 'backed_qty');
+          const pendingLines = linesFor(detail?.items, 'pending_qty');
+          const conservedLines = linesFor(detail?.items, 'conserved_qty');
+          const reviewBlocked = inProduction && detail.stock_review_required;
+          return (
+            <div className="modal-overlay">
+              <div className="modal-content modal-danger" style={{ maxWidth: inProduction ? '720px' : '520px' }}>
+                <div className="modal-header">
+                  <h3 className="modal-title">Confirmar Cancelación de Pedido: {cancelTargetOrder.order_number}</h3>
+                  <button onClick={() => setCancelTargetOrder(null)} className="close-btn" title="Cerrar">
+                    <X size={20} />
+                  </button>
+                </div>
+
+                <div className="modal-body">
+                  <AlertMessage type="error">{cancelError}</AlertMessage>
+                  {!detail && !cancelError && <p className="form-hint">Cargando situación actual de la orden...</p>}
+
+                  {reviewBlocked && (
+                    <AlertMessage type="warning">
+                      Esta orden tiene datos de inventario anteriores a la corrección pendientes de conciliación.
+                      {isAdmin ? ' Conciliala desde el listado antes de cancelarla.' : ' Un administrador debe conciliarla antes de cancelarla.'}
+                    </AlertMessage>
+                  )}
+
+                  {inProduction && !reviewBlocked && (
+                    <>
+                      <AlertMessage type="warning">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                          <span><strong>ATENCIÓN:</strong> Esta orden se encuentra actualmente</span>
+                          <StatusBadge status={detail.status} />
+                        </div>
+                        Indicá qué pasa con cada unidad respaldada. Nada vuelve al stock sin tu confirmación.
+                      </AlertMessage>
+                      {backedLines.length > 0 && (
+                        <StockDistribution
+                          lines={backedLines}
+                          fields={EXIT_FIELDS}
+                          values={cancelValues}
+                          onChange={updateDistribution(setCancelValues, setCancelServerErrors)}
+                          errors={cancelErrors}
+                          serverErrors={cancelServerErrors}
+                          targetLabel="Respaldadas"
+                        />
+                      )}
+                      {pendingLines.length > 0 && (
+                        <p className="form-hint">
+                          Faltante que se libera al cerrar el compromiso (no son unidades físicas): {pendingLines.map(l => `${formatQty(l.target / 100)} ${l.unit} de ${l.name}`).join(', ')}.
+                        </p>
+                      )}
+                      <p className="form-hint">
+                        Efecto en el saldo: suma las devueltas y el faltante liberado. Las conservadas y las no utilizables no lo modifican.
+                      </p>
+                    </>
+                  )}
+
+                  {!inProduction && conservedLines.length > 0 && (
+                    <AlertMessage type="info">
+                      La orden conserva trabajo de una producción anterior ({conservedLines.map(l => `${formatQty(l.target / 100)} ${l.unit} de ${l.name}`).join(', ')}).
+                      Seguirá conservado; podés liberarlo después desde el listado.
+                    </AlertMessage>
+                  )}
+
+                  <div className="form-group">
+                    <label>Motivo de Cancelación (recomendado) :</label>
+                    <textarea
+                      rows="3"
+                      className="form-control"
+                      placeholder="Ingrese un motivo detallado (ej: Cliente canceló el evento y solicitó anular el trabajo)..."
+                      value={cancelReason}
+                      onChange={(e) => setCancelReason(e.target.value)}
+                    />
+                    {cancelReason.trim().length < RECOMMENDED_REASON_LENGTH && (
+                      <span className="form-hint" style={{ color: '#fbbf24' }}>
+                        {cancelReason.trim().length === 0 ? 'No indicaste un motivo.' : 'El motivo es muy corto.'} Podés cancelar igual; quedará registrado así en el historial.
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="modal-footer">
+                  <button type="button" onClick={() => setCancelTargetOrder(null)} className="btn-secondary">Volver Atrás</button>
                   <button
                     type="button"
-                    onClick={() => { setMissingStockData(null); navigate('/productos'); }}
-                    className="btn-secondary"
-                    disabled={forcingStock}
+                    onClick={handleConfirmCancelOrder}
+                    className="btn-primary btn-danger"
+                    disabled={cancellingOrder || !detail || reviewBlocked}
                   >
-                    Ir a Productos
-                  </button>
-                ) : <span />}
-                <div style={{ display: 'flex', gap: '10px' }}>
-                  <button type="button" onClick={() => setMissingStockData(null)} className="btn-secondary" disabled={forcingStock}>
-                    Cancelar
-                  </button>
-                  <button type="button" onClick={handleForceStockAdvance} className="btn-primary btn-danger" disabled={forcingStock}>
-                    {forcingStock ? 'Guardando...' : 'Avanzar igual'}
+                    {cancellingOrder ? 'Cancelando...' : 'Confirmar Cancelación'}
                   </button>
                 </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
-        {/* MODAL 5: CANCELACIÓN DE PEDIDO Y REINTEGRO DE STOCK (HU24) */}
-        {cancelTargetOrder && (
+        {/* MODAL 6: LIBERACIÓN DE UNIDADES CONSERVADAS */}
+        {releaseTarget && (
           <div className="modal-overlay">
-            <div className="modal-content modal-danger" style={{ maxWidth: '520px' }}>
+            <div className="modal-content" style={{ maxWidth: '680px' }}>
               <div className="modal-header">
-                <h3 className="modal-title">Confirmar Cancelación de Pedido: {cancelTargetOrder.order_number}</h3>
-                <button onClick={() => setCancelTargetOrder(null)} className="close-btn" title="Cerrar">
-                  <X size={20} />
-                </button>
+                <h3 className="modal-title">Liberar unidades conservadas: {releaseTarget.order.order_number}</h3>
+                <button onClick={() => setReleaseTarget(null)} className="close-btn" title="Cerrar"><X size={20} /></button>
               </div>
-
               <div className="modal-body">
-                <AlertMessage type="error">{cancelError}</AlertMessage>
-
-                {(cancelTargetOrder.status === 'en_produccion' || cancelTargetOrder.status === 'completado') && (
-                  <AlertMessage type="warning">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
-                      <span><strong>ATENCIÓN:</strong> Esta orden se encuentra actualmente</span>
-                      <StatusBadge status={cancelTargetOrder.status} />
-                    </div>
-                    <div>Al cancelar este pedido se reintegrarán automáticamente al stock los siguientes productos:</div>
-                    {cancelRefundItems.length > 0 ? (
-                      <ul style={{ margin: '6px 0 0', paddingLeft: '20px' }}>
-                        {cancelRefundItems.map((it) => (
-                          <li key={it.id_order_product}>
-                            {formatQty(it.quantity)} {it.unit_of_measurement} de {it.product_name}
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <div style={{ color: '#94a3b8' }}>Cargando productos a reintegrar...</div>
-                    )}
-                  </AlertMessage>
-                )}
-
+                <AlertMessage type="error">{releaseError}</AlertMessage>
+                <p>
+                  Las unidades conservadas están fuera del stock general. Devolvelas si sirven para otros pedidos o descartalas si ya no son útiles.
+                  Lo que no indiques sigue conservado para esta orden.
+                </p>
+                <StockDistribution
+                  lines={linesFor(releaseTarget.detail.items, 'conserved_qty')}
+                  fields={RELEASE_FIELDS}
+                  values={releaseValues}
+                  onChange={updateDistribution(setReleaseValues)}
+                  errors={releaseErrors}
+                  targetLabel="Conservadas"
+                />
                 <div className="form-group">
-                  <label>Motivo de Cancelación (recomendado) :</label>
-                  <textarea
-                    rows="3"
-                    className="form-control"
-                    placeholder="Ingrese un motivo detallado (ej: Cliente canceló el evento y solicitó anular el trabajo)..."
-                    value={cancelReason}
-                    onChange={(e) => setCancelReason(e.target.value)}
-                    autoFocus
-                  />
-                  {cancelReason.trim().length < RECOMMENDED_REASON_LENGTH && (
-                    <span className="form-hint" style={{ color: '#fbbf24' }}>
-                      {cancelReason.trim().length === 0 ? 'No indicaste un motivo.' : 'El motivo es muy corto.'} Podés cancelar igual; quedará registrado así en el historial.
-                    </span>
-                  )}
+                  <label>Motivo (recomendado)</label>
+                  <textarea className="form-control" rows="2" value={releaseReason} onChange={(e) => setReleaseReason(e.target.value)}
+                    placeholder="Ej: El cliente no retomará el pedido; los banners sirven para stock." />
                 </div>
               </div>
-
               <div className="modal-footer">
-                <button type="button" onClick={() => setCancelTargetOrder(null)} className="btn-secondary">Volver Atrás</button>
-                <button
-                  type="button"
-                  onClick={handleConfirmCancelOrder}
-                  className="btn-primary btn-danger"
-                  disabled={cancellingOrder}
-                >
-                  {cancellingOrder ? 'Cancelando...' : 'Confirmar Cancelación'}
+                <button type="button" onClick={() => setReleaseTarget(null)} className="btn-secondary">Cancelar</button>
+                <button type="button" onClick={handleConfirmRelease} className="btn-primary" disabled={savingSecondary}>
+                  {savingSecondary ? 'Guardando...' : 'Confirmar liberación'}
                 </button>
               </div>
             </div>
           </div>
         )}
+
+        {/* MODAL 7: CONCILIACIÓN DE INVENTARIO (ADMIN) */}
+        {reconcileTarget && (() => {
+          const detail = reconcileTarget.detail;
+          const isActive = STOCK_CONSUMED_STATUSES.includes(detail.status);
+          const field = isActive ? 'backed_qty' : 'conserved_qty';
+          return (
+            <div className="modal-overlay">
+              <div className="modal-content" style={{ maxWidth: '760px' }}>
+                <div className="modal-header">
+                  <div>
+                    <span className="modal-kicker">Conciliación de datos anteriores a la corrección</span>
+                    <h3 className="modal-title">{detail.order_number} <StatusBadge status={detail.status} /></h3>
+                  </div>
+                  <button onClick={() => setReconcileTarget(null)} className="close-btn" title="Cerrar"><X size={20} /></button>
+                </div>
+                <div className="modal-body">
+                  <AlertMessage type="error">{reconcileError}</AlertMessage>
+                  <AlertMessage type="info">
+                    {detail.stock_review_note || 'La situación de inventario de esta orden no pudo reconstruirse con certeza.'}{' '}
+                    Verificá físicamente cada producto antes de registrar la conciliación.
+                  </AlertMessage>
+                  <p className="form-hint">
+                    {isActive
+                      ? 'Respaldadas: unidades que existen y están afectadas a esta orden. El resto de la cantidad pedida queda como faltante y bloquea la entrega hasta regularizarlo.'
+                      : 'Conservadas: unidades útiles guardadas para retomar esta orden, fuera del stock general.'}
+                    {' '}«¿El saldo ya las descontó?»: elegí «No» si el saldo actual todavía cuenta esas unidades como libres; se descontarán ahora con un movimiento auditado.
+                  </p>
+                  <StockDistribution
+                    lines={linesFor(detail.items, 'quantity')}
+                    fields={[{ key: field, label: isActive ? 'Respaldadas' : 'Conservadas' }]}
+                    values={reconcileValues}
+                    onChange={updateDistribution(setReconcileValues)}
+                    errors={reconcileErrors}
+                    targetLabel="Pedidas"
+                    extraColumn={{
+                      label: '¿El saldo ya las descontó?',
+                      render: (line, row) => (
+                        <select
+                          className="form-control distribution-input"
+                          aria-label={`El saldo ya descontó ${line.name}`}
+                          value={row.reflects || ''}
+                          onChange={(e) => updateDistribution(setReconcileValues)(line.id_order_product, 'reflects', e.target.value)}
+                        >
+                          <option value="">Elegir...</option>
+                          <option value="si">Sí, ya descontado</option>
+                          <option value="no">No, descontar ahora</option>
+                        </select>
+                      )
+                    }}
+                  />
+                  <div className="form-group">
+                    <label>Nota de la verificación (recomendada)</label>
+                    <textarea className="form-control" rows="2" value={reconcileNotes} onChange={(e) => setReconcileNotes(e.target.value)}
+                      placeholder="Ej: Conteo en depósito del 05/11: 1 banner terminado, falta imprimir el segundo." />
+                  </div>
+                </div>
+                <div className="modal-footer">
+                  <button type="button" onClick={() => setReconcileTarget(null)} className="btn-secondary">Cancelar</button>
+                  <button type="button" onClick={handleConfirmReconcile} className="btn-primary" disabled={savingSecondary}>
+                    {savingSecondary ? 'Guardando...' : 'Registrar conciliación'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {showOrderModal && pastDateWarning && (
           <ConfirmModal
@@ -1318,7 +1678,7 @@ const Pedidos = () => {
           </ConfirmModal>
         )}
 
-        {/* MODAL 6: ALTA RÁPIDA DE CLIENTES */}
+        {/* MODAL 8: ALTA RÁPIDA DE CLIENTES */}
         {showQuickClientModal && (
           <div className="modal-overlay" style={{ zIndex: 1100 }}>
             <div className="modal-content modal-sm">
