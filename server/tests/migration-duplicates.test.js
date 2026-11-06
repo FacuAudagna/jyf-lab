@@ -32,7 +32,7 @@ after(async () => { if (h) await h.stop(); });
 test('Duplicados: migración idempotente, conciliación por renglón y ciclo completo', async () => {
   const before = await commercial();
   const first = await migrate(TEST_DB);
-  assert.deepEqual(first.map(m => m.id), ['001_stock_allocation', '002_stock_delivery_and_operation_scope']);
+  assert.deepEqual(first.map(m => m.id), ['001_stock_allocation', '002_stock_delivery_and_operation_scope', '003_fix_delivered_cycle']);
   assert.deepEqual(first[0].result.review.sort(), ['ORD-00001', 'ORD-00002']);
   assert.equal((await migrate(TEST_DB)).length, 0);
   assert.deepEqual(await commercial(), before);

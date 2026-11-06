@@ -213,4 +213,5 @@ CREATE TABLE schema_migrations (
 );
 INSERT INTO schema_migrations (id, description)
 VALUES ('001_stock_allocation', 'Afectación de stock por orden, faltantes, conservación, auditoría e idempotencia'),
-       ('002_stock_delivery_and_operation_scope', 'Unidades entregadas por renglón, alcance de operaciones idempotentes y renglones históricos repetidos');
+       ('002_stock_delivery_and_operation_scope', 'Unidades entregadas por renglón, alcance de operaciones idempotentes y renglones históricos repetidos'),
+       ('003_fix_delivered_cycle', 'Corrige unidades entregadas heredadas de un ciclo anterior tras reactivar directamente en Completado');

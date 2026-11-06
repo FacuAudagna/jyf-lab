@@ -17,7 +17,7 @@ const { toCents, fromCents, parseQtyInput, centsToNumber } = require('./qty');
 const { DomainError, ConfirmationRequired } = require('./errors');
 const crypto = require('crypto');
 const { recordProductMovement } = require('../db/stockMovements');
-const { DELIVERED_IN_CYCLE_SQL } = require('../db/migrations/002_stock_delivery_and_operation_scope');
+const { DELIVERED_IN_CYCLE_SQL } = require('../db/cycleSql');
 
 const STOCK_LOCK_KEY = 240002;
 const PRODUCTION_STATUSES = ['en_produccion', 'completado', 'entregado'];

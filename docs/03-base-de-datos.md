@@ -26,7 +26,7 @@ Actualmente cuenta con las siguientes tablas:
 
 ## Migraciones
 
-Las bases existentes se actualizan con `cd server && npm run migrate` (`server/db/migrate.js`, transaccional e idempotente). Antes de migrar una base con datos se debe crear un respaldo (`pg_dump -F c`). Los scripts `setup_sprint3.js`, `setup_sprint4.js` y `setup_stock_movements.js` son históricos: `setup_sprint4.js` además inserta datos de ejemplo, por lo que no debe usarse como migración. Una base nueva se crea con `schema.sql`, que ya incluye las migraciones 001 y 002.
+Las bases existentes se actualizan con `cd server && npm run migrate` (`server/db/migrate.js`, transaccional e idempotente). Antes de migrar una base con datos se debe crear un respaldo (`pg_dump -F c`). Los scripts `setup_sprint3.js`, `setup_sprint4.js` y `setup_stock_movements.js` son históricos: `setup_sprint4.js` además inserta datos de ejemplo, por lo que no debe usarse como migración. Una base nueva se crea con `schema.sql`, que ya incluye las migraciones 001, 002 y 003.
 
 La sesión de PostgreSQL usa la zona `America/Argentina/Buenos_Aires` (`server/db/pool.js`).
 

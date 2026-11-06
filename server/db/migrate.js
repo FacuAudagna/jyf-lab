@@ -8,7 +8,8 @@ const path = require('path');
 
 const MIGRATIONS = [
   require('./migrations/001_stock_allocation'),
-  require('./migrations/002_stock_delivery_and_operation_scope')
+  require('./migrations/002_stock_delivery_and_operation_scope'),
+  require('./migrations/003_fix_delivered_cycle')
 ];
 const MIGRATION_LOCK_KEY = 240003;
 
