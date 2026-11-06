@@ -15,7 +15,9 @@
 
 const { toCents, fromCents, parseQtyInput, centsToNumber } = require('./qty');
 const { DomainError, ConfirmationRequired } = require('./errors');
+const crypto = require('crypto');
 const { recordProductMovement } = require('../db/stockMovements');
+const { DELIVERED_IN_CYCLE_SQL } = require('../db/migrations/002_stock_delivery_and_operation_scope');
 
 const STOCK_LOCK_KEY = 240002;
 const PRODUCTION_STATUSES = ['en_produccion', 'completado', 'entregado'];
@@ -86,18 +88,52 @@ const parseOperationKey = (value) => {
   return value;
 };
 
-const findOperation = async (client, key) => {
-  if (!key) return null;
-  const res = await client.query('SELECT response FROM stock_operations WHERE operation_key = $1', [key]);
-  return res.rows[0]?.response || null;
+// JSON con claves ordenadas: la misma intención produce siempre la misma huella
+const canonical = (value) => {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().filter(k => value[k] !== undefined)
+      .map(k => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
 };
 
-const saveOperation = (client, key, { idOrder = null, type, response, userId }) => {
+// Huella del tipo de operación y del contenido significativo (sin la propia clave)
+const requestFingerprint = (type, body = {}) => {
+  const { request_id: _ignored, ...rest } = body || {};
+  return crypto.createHash('sha256').update(`${type}|${canonical(rest)}`).digest('hex');
+};
+
+// Busca una operación ya aplicada con esa clave. Solo la reproduce si coinciden alcance (orden o
+// producto), tipo, actor y huella; una reutilización incompatible se rechaza sin modificar nada.
+const findOperation = async (client, key, { scopeType, scopeId, type, userId, fingerprint }) => {
+  if (!key) return null;
+  const res = await client.query(
+    `SELECT response, scope_type, scope_id, operation_type, created_by, request_fingerprint
+     FROM stock_operations WHERE operation_key = $1`,
+    [key]
+  );
+  const row = res.rows[0];
+  if (!row) return null;
+  const matches = row.scope_type === scopeType
+    && Number(row.scope_id) === Number(scopeId)
+    && row.operation_type === type
+    && Number(row.created_by) === Number(userId)
+    && row.request_fingerprint === fingerprint;
+  if (!matches) {
+    throw new DomainError(409, 'REQUEST_ID_CONFLICT',
+      'El identificador de la operación ya se usó para otra solicitud. No se aplicaron cambios; volvé a abrir la pantalla para generar una operación nueva.');
+  }
+  return row.response;
+};
+
+const saveOperation = (client, key, { scopeType, scopeId, type, response, userId, fingerprint }) => {
   if (!key) return null;
   return client.query(
-    `INSERT INTO stock_operations (operation_key, id_order, operation_type, response, created_by)
-     VALUES ($1, $2, $3, $4, $5)`,
-    [key, idOrder, type, JSON.stringify(response), userId || null]
+    `INSERT INTO stock_operations
+       (operation_key, id_order, operation_type, response, created_by, scope_type, scope_id, request_fingerprint)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [key, scopeType === 'order' ? scopeId : null, type, JSON.stringify(response), userId || null, scopeType, scopeId, fingerprint]
   );
 };
 
@@ -108,7 +144,7 @@ const loadOrderLines = async (client, idOrder) => {
     SELECT op.id_order_product, op.id_product, op.quantity,
            p.name, p.unit_of_measurement,
            (sl.id_order_product IS NOT NULL) AS has_state,
-           sl.demand_qty, sl.backed_qty, sl.pending_qty, sl.conserved_qty, sl.pending_since
+           sl.demand_qty, sl.backed_qty, sl.pending_qty, sl.conserved_qty, sl.pending_since, sl.delivered_qty
     FROM order_products op
     JOIN products p ON p.id_product = op.id_product
     LEFT JOIN order_stock_lines sl ON sl.id_order_product = op.id_order_product
@@ -126,6 +162,7 @@ const loadOrderLines = async (client, idOrder) => {
     backed: toCents(r.backed_qty),
     pending: toCents(r.pending_qty),
     conserved: toCents(r.conserved_qty),
+    delivered: toCents(r.delivered_qty),
     pending_since: r.pending_since
   }));
 };
@@ -141,28 +178,32 @@ const publicLine = (l) => ({
   demand_qty: num(l.demand),
   backed_qty: num(l.backed),
   pending_qty: num(l.pending),
-  conserved_qty: num(l.conserved)
+  conserved_qty: num(l.conserved),
+  delivered_qty: num(l.delivered)
 });
 
 // ── Escrituras básicas ──
 
+// values.delivered: unidades entregadas al cliente en el ciclo vigente (0 al salir del ciclo)
 const saveLine = (client, idOrder, line, values) => client.query(`
   INSERT INTO order_stock_lines
-    (id_order_product, id_order, id_product, demand_qty, backed_qty, pending_qty, conserved_qty, pending_since, updated_at)
+    (id_order_product, id_order, id_product, demand_qty, backed_qty, pending_qty, conserved_qty, pending_since, delivered_qty, updated_at)
   VALUES ($1, $2, $3, $4, $5, $6, $7,
           CASE WHEN $6::numeric > 0 THEN COALESCE($8::timestamp, CURRENT_TIMESTAMP) ELSE NULL END,
-          CURRENT_TIMESTAMP)
+          $9, CURRENT_TIMESTAMP)
   ON CONFLICT (id_order_product) DO UPDATE SET
     demand_qty = EXCLUDED.demand_qty,
     backed_qty = EXCLUDED.backed_qty,
     pending_qty = EXCLUDED.pending_qty,
     conserved_qty = EXCLUDED.conserved_qty,
     pending_since = EXCLUDED.pending_since,
+    delivered_qty = EXCLUDED.delivered_qty,
     updated_at = CURRENT_TIMESTAMP
 `, [
   line.id_order_product, idOrder, line.id_product,
   fromCents(values.demand), fromCents(values.backed), fromCents(values.pending), fromCents(values.conserved),
-  values.pending > 0 ? (values.pendingSince || null) : null
+  values.pending > 0 ? (values.pendingSince || null) : null,
+  fromCents(values.delivered || 0)
 ]);
 
 const recordEvent = (client, { idOrder, line = null, idProduct = null, type, qty = 0, idMovement = null, opKey = null, notes = null, userId = null }) =>
@@ -267,7 +308,7 @@ const parseLineEntries = (entries, lines, { fields, requiredLines, allowedLines 
 const allocatePending = async (client, product, { userId = null, source, opKey = null }) => {
   const res = await client.query(`
     SELECT sl.id_order_product, sl.id_order, sl.id_product, sl.demand_qty, sl.backed_qty, sl.pending_qty,
-           sl.conserved_qty, sl.pending_since, o.order_number
+           sl.conserved_qty, sl.pending_since, sl.delivered_qty, o.order_number
     FROM order_stock_lines sl
     JOIN orders o ON o.id_order = sl.id_order
     WHERE sl.id_product = $1 AND sl.pending_qty > 0
@@ -290,7 +331,8 @@ const allocatePending = async (client, product, { userId = null, source, opKey =
       backed: toCents(row.backed_qty) + qty,
       pending: pending - qty,
       conserved: toCents(row.conserved_qty),
-      pendingSince: row.pending_since
+      pendingSince: row.pending_since,
+      delivered: toCents(row.delivered_qty)
     });
     const idMovement = await recordProductMovement(client, {
       idProduct: product.id_product,
@@ -345,6 +387,8 @@ const enterProduction = async (client, order, { userId, allowNegative, reason, o
   if (order.stock_review_required) assertNoReview(order, lines);
   const products = await lockProducts(client, lines.map(l => l.id_product));
 
+  // Renglones repetidos del mismo producto (datos anteriores) comparten el disponible sin contarlo dos veces
+  const availableLeft = new Map([...products.values()].map(p => [p.id_product, Math.max(p.balance, 0)]));
   const plan = lines.map((line) => {
     const product = products.get(line.id_product);
     if (line.demand > 0) {
@@ -356,8 +400,9 @@ const enterProduction = async (client, order, { userId, allowNegative, reason, o
     }
     const reuse = line.conserved;
     const needed = line.quantity - reuse;
-    const available = Math.max(product.balance, 0);
+    const available = availableLeft.get(product.id_product);
     const covered = Math.min(needed, available);
+    availableLeft.set(product.id_product, available - covered);
     return { line, product, reuse, needed, available, covered, pending: needed - covered };
   });
 
@@ -427,7 +472,7 @@ const enterProduction = async (client, order, { userId, allowNegative, reason, o
 
 // ── Salida del ciclo de producción (cancelación o retroceso a Pendiente/En Diseño) ──
 
-const exitProduction = async (client, order, { userId, treatment, fromDelivered, workshopConfirmed, label, opKey = null }) => {
+const exitProduction = async (client, order, { userId, treatment, workshopConfirmed, label, opKey = null }) => {
   const lines = await loadOrderLines(client, order.id_order);
   assertNoReview(order, lines);
   const requiredLines = lines.filter(l => l.backed > 0);
@@ -442,8 +487,14 @@ const exitProduction = async (client, order, { userId, treatment, fromDelivered,
     }
   });
 
-  const keptOrReturned = [...decisions.values()].reduce((acc, v) => acc + v.return_qty + v.conserve_qty, 0);
-  if (fromDelivered && keptOrReturned > 0 && workshopConfirmed !== true) {
+  // Unidades entregadas en este ciclo: siguen fuera del taller aunque la orden haya retrocedido
+  // desde Entregado. Devolverlas o conservarlas requiere declarar su regreso.
+  const deliveredBack = (line) => {
+    const d = decisions.get(line.id_order_product);
+    return line.delivered > 0 && d ? d.return_qty + d.conserve_qty : 0;
+  };
+  const needsDeclaration = lines.some(l => deliveredBack(l) > 0);
+  if (needsDeclaration && workshopConfirmed !== true) {
     throw new DomainError(400, 'WORKSHOP_CONTROL_REQUIRED',
       'Para devolver o conservar unidades de un pedido entregado, confirmá que están efectivamente bajo control del taller.');
   }
@@ -464,9 +515,9 @@ const exitProduction = async (client, order, { userId, treatment, fromDelivered,
         notes: 'Faltante liberado al cerrar el compromiso.' });
       summary.released.push({ name: line.name, quantity: num(line.pending), unit: line.unit });
     }
-    if (fromDelivered && d.return_qty + d.conserve_qty > 0) {
-      await recordEvent(client, { idOrder: order.id_order, line, type: 'devolucion_declarada', qty: d.return_qty + d.conserve_qty, opKey, userId,
-        notes: 'Unidades declaradas bajo control del taller al retroceder desde Entregado.' });
+    if (deliveredBack(line) > 0) {
+      await recordEvent(client, { idOrder: order.id_order, line, type: 'devolucion_declarada', qty: deliveredBack(line), opKey, userId,
+        notes: 'Unidades entregadas al cliente declaradas otra vez bajo control del taller.' });
     }
     if (d.return_qty > 0) {
       const idMovement = await changeBalance(client, product, d.return_qty, 'reintegro', {
@@ -574,11 +625,13 @@ const reconcileOrder = async (client, order, { userId, entries, notes, opKey = n
     throw new DomainError(409, 'ORDER_STOCK_NOT_IN_REVIEW', `La orden ${order.order_number} no tiene una conciliación pendiente.`);
   }
   const lines = await loadOrderLines(client, order.id_order);
+  // Los renglones repetidos de datos anteriores se concilian uno por uno, conservando su detalle comercial
   const productIds = lines.map(l => l.id_product);
-  if (new Set(productIds).size !== productIds.length) {
-    throw new DomainError(409, 'ORDER_DUPLICATED_LINES',
-      'La orden tiene renglones repetidos del mismo producto: unificalos antes de conciliar.');
-  }
+  const deliveredRes = await client.query(
+    `SELECT (o.status = 'entregado' OR ${DELIVERED_IN_CYCLE_SQL}) AS delivered FROM orders o WHERE o.id_order = $1`,
+    [order.id_order]
+  );
+  const deliveredInCycle = deliveredRes.rows[0].delivered === true;
   const isActive = PRODUCTION_STATUSES.includes(order.status);
   const field = isActive ? 'backed_qty' : 'conserved_qty';
   if (!Array.isArray(entries)) {
@@ -612,7 +665,10 @@ const reconcileOrder = async (client, order, { userId, entries, notes, opKey = n
       });
     }
     if (isActive) {
-      await saveLine(client, order.id_order, line, { demand: line.quantity, backed: value, pending: line.quantity - value, conserved: 0 });
+      await saveLine(client, order.id_order, line, {
+        demand: line.quantity, backed: value, pending: line.quantity - value, conserved: 0,
+        delivered: deliveredInCycle ? value : 0
+      });
     } else {
       await saveLine(client, order.id_order, line, { demand: 0, backed: 0, pending: 0, conserved: value });
     }
@@ -671,10 +727,21 @@ const deliveryBlockers = async (client, order) => {
   return blockers;
 };
 
+// Al pasar a Entregado, las unidades respaldadas quedan con el cliente hasta una devolución declarada
+const markDelivered = (client, idOrder) => client.query(
+  'UPDATE order_stock_lines SET delivered_qty = backed_qty, updated_at = CURRENT_TIMESTAMP WHERE id_order = $1 AND demand_qty > 0',
+  [idOrder]
+);
+
 // ── Edición de una orden Pendiente ──
 
 // Antes de reducir o quitar renglones, comprobar que no se pierdan unidades conservadas
 const assertEditKeepsConserved = (lines, newItems) => {
+  const productIds = lines.map(l => l.id_product);
+  if (new Set(productIds).size !== productIds.length) {
+    throw new DomainError(409, 'ORDER_LEGACY_DUPLICATED_LINES',
+      'La orden conserva renglones repetidos de datos anteriores con precios históricos propios: no se edita para no alterarlos. Puede avanzar, cancelarse o conciliarse normalmente.');
+  }
   const newQty = new Map(newItems.map(it => [it.id_product, it.quantityCents]));
   for (const line of lines) {
     if (line.conserved <= 0) continue;
@@ -711,6 +778,8 @@ module.exports = {
   registerCount,
   deliveryBlockers,
   assertEditKeepsConserved,
+  markDelivered,
+  requestFingerprint,
   pendingTotalFor,
   fmt
 };

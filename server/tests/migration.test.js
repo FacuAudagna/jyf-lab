@@ -73,7 +73,7 @@ after(async () => {
 test('La migración se aplica una vez, preserva datos y es idempotente', async () => {
   const before = await withClient(TEST_DB, snapshot);
   const first = await migrate(TEST_DB);
-  assert.equal(first.length, 1);
+  assert.deepEqual(first.map(m => m.id), ['001_stock_allocation', '002_stock_delivery_and_operation_scope']);
   assert.deepEqual(first[0].result.reconstructed, ['ORD-00001']);
   assert.deepEqual(first[0].result.review.sort(), ['ORD-00002', 'ORD-00003']);
   const afterFirst = await withClient(TEST_DB, snapshot);

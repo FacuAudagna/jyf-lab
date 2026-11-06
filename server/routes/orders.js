@@ -135,8 +135,16 @@ const runOrderOperation = async (req, res, type, handler) => {
   const client = await pool.connect();
   try {
     const opKey = stock.parseOperationKey(req.body?.request_id);
+    // La clave solo se reproduce para la misma orden, tipo, actor y contenido
+    const scope = {
+      scopeType: 'order',
+      scopeId: Number(req.params.id),
+      type,
+      userId: req.user.id,
+      fingerprint: stock.requestFingerprint(type, req.body)
+    };
     await stock.beginStockTransaction(client);
-    const replay = await stock.findOperation(client, opKey);
+    const replay = await stock.findOperation(client, opKey, scope);
     if (replay) {
       await client.query('ROLLBACK');
       return res.json({ ...replay, idempotent_replay: true });
@@ -147,7 +155,7 @@ const runOrderOperation = async (req, res, type, handler) => {
     await stock.bumpOrderVersion(client, order.id_order);
     const fresh = await client.query('SELECT * FROM orders WHERE id_order = $1', [order.id_order]);
     const response = { ...body, order: fresh.rows[0] };
-    await stock.saveOperation(client, opKey, { idOrder: order.id_order, type, response, userId: req.user.id });
+    await stock.saveOperation(client, opKey, { ...scope, response });
     await client.query('COMMIT');
     return res.status(status).json(response);
   } catch (err) {
@@ -268,7 +276,8 @@ router.get('/:id', verifyToken, async (req, res) => {
              COALESCE(sl.demand_qty, 0) AS demand_qty,
              COALESCE(sl.backed_qty, 0) AS backed_qty,
              COALESCE(sl.pending_qty, 0) AS pending_qty,
-             COALESCE(sl.conserved_qty, 0) AS conserved_qty
+             COALESCE(sl.conserved_qty, 0) AS conserved_qty,
+             COALESCE(sl.delivered_qty, 0) AS delivered_qty
       FROM order_products op
       JOIN products p ON op.id_product = p.id_product
       LEFT JOIN order_stock_lines sl ON sl.id_order_product = op.id_order_product
@@ -675,6 +684,8 @@ router.patch('/:id/status', verifyToken, async (req, res) => {
           `La orden ${order.order_number} no puede entregarse: tiene faltantes de stock sin resolver o una conciliación pendiente.`,
           { lines: blockers });
       }
+      // Las unidades respaldadas quedan con el cliente hasta que se declare su regreso al taller
+      await stock.markDelivered(client, order.id_order);
     }
 
     await client.query(`
@@ -724,7 +735,7 @@ router.post('/:id/cancel', verifyToken, async (req, res) => {
       summary = await stock.exitProduction(client, order, {
         userId,
         treatment: req.body.treatment,
-        fromDelivered: false,
+        workshopConfirmed: req.body.workshop_control_confirmed === true,
         label: `Cancelación de la orden ${order.order_number}`
       });
     }
@@ -800,7 +811,6 @@ router.post('/:id/revert', verifyToken, async (req, res) => {
       summary = await stock.exitProduction(client, order, {
         userId,
         treatment: req.body.treatment,
-        fromDelivered: currentStatus === 'entregado',
         workshopConfirmed: req.body.workshop_control_confirmed === true,
         label
       });

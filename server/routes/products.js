@@ -228,9 +228,29 @@ router.patch('/:id/stock', verifyToken, requireAdmin, async (req, res) => {
     return res.status(400).json({ error: err.message, code: err.code });
   }
 
+  let opKey;
+  try {
+    opKey = stock.parseOperationKey(req.body.request_id);
+  } catch (err) {
+    return sendDomainError(res, err);
+  }
+  // Una carga o conteo reenviado con la misma clave no se aplica dos veces (alcance: producto, tipo, actor y contenido)
+  const scope = {
+    scopeType: 'product',
+    scopeId: parseInt(id, 10),
+    type: mode === 'carga' ? 'carga_stock' : 'conteo_stock',
+    userId: req.user.id,
+    fingerprint: stock.requestFingerprint(mode === 'carga' ? 'carga_stock' : 'conteo_stock', req.body)
+  };
+
   const client = await pool.connect();
   try {
     await stock.beginStockTransaction(client);
+    const replay = await stock.findOperation(client, opKey, scope);
+    if (replay) {
+      await client.query('ROLLBACK');
+      return res.json({ ...replay, idempotent_replay: true });
+    }
     const products = await stock.lockProducts(client, [parseInt(id, 10)]);
     const product = products.get(parseInt(id, 10));
     if (!product) throw new DomainError(404, 'PRODUCT_NOT_FOUND', 'Producto no encontrado.');
@@ -243,7 +263,6 @@ router.patch('/:id/stock', verifyToken, requireAdmin, async (req, res) => {
       `SELECT p.*, ${ALLOCATION_COLUMNS} FROM products p ${ALLOCATION_JOIN} WHERE p.id_product = $1`,
       [product.id_product]
     );
-    await client.query('COMMIT');
 
     const unit = product.unit;
     const coveredText = result.covered.length > 0
@@ -251,7 +270,9 @@ router.patch('/:id/stock', verifyToken, requireAdmin, async (req, res) => {
       : '';
     let message;
     if (mode === 'carga') {
-      message = `Carga registrada en "${product.name}": +${stock.fmt(value)} ${unit}. Saldo disponible neto: ${stock.fmt(previous)} → ${stock.fmt(product.balance)} ${unit}.${coveredText}`;
+      // Unidades como "unid." ya terminan en punto: no duplicarlo al cerrar la oración
+      const end = (text) => (text.endsWith('.') ? text : `${text}.`);
+      message = `Carga registrada en "${product.name}": ${end(`+${stock.fmt(value)} ${unit}`)} Saldo disponible neto: ${end(`${stock.fmt(previous)} → ${stock.fmt(product.balance)} ${unit}`)}${coveredText}`;
     } else if (result.delta === 0) {
       message = `Conteo registrado en "${product.name}": coincide con el sistema (saldo neto ${stock.fmt(product.balance)} ${unit}).${coveredText}`;
     } else {
@@ -260,12 +281,16 @@ router.patch('/:id/stock', verifyToken, requireAdmin, async (req, res) => {
         : '';
       message = `Ajuste registrado en "${product.name}": saldo neto de ${stock.fmt(previous)} a ${stock.fmt(product.balance)} ${unit}${pendingText}.${coveredText}`;
     }
-    res.json({
+    const response = {
       message,
       product: fresh.rows[0],
       covered_orders: result.covered,
       pending_before: centsToNumber(result.pendingTotal || 0)
-    });
+    };
+    // La respuesta se guarda en la misma transacción que el efecto
+    await stock.saveOperation(client, opKey, { ...scope, response });
+    await client.query('COMMIT');
+    res.json(response);
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     if (sendDomainError(res, err)) return;

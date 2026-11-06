@@ -9,7 +9,7 @@ import usePagination from '../hooks/usePagination';
 import useFlash from '../hooks/useFlash';
 import { useAuth } from '../context/AuthContext';
 import { formatMoney, formatQty, formatDateTime } from '../utils/format';
-import { movementLabel, MOVEMENT_HINTS } from '../utils/stockLabels';
+import { movementLabel, MOVEMENT_HINTS, newRequestId } from '../utils/stockLabels';
 
 const PAGE_SIZE = 10;
 // Por debajo de este largo el motivo del ajuste se advierte como insuficiente (no se bloquea)
@@ -73,6 +73,8 @@ const Productos = () => {
   const [stockReason, setStockReason] = useState('');
   const [stockError, setStockError] = useState('');
   const [stockSubmitting, setStockSubmitting] = useState(false);
+  // Una clave por ingreso lógico: un reintento tras perder la respuesta no duplica la carga
+  const [stockRequestId, setStockRequestId] = useState('');
 
   // Alta / edición
   const [showFormModal, setShowFormModal] = useState(false);
@@ -117,6 +119,7 @@ const Productos = () => {
     setStockValue('');
     setStockReason('');
     setStockError('');
+    setStockRequestId(newRequestId());
   };
 
   const handleStockSubmit = async (e) => {
@@ -137,13 +140,15 @@ const Productos = () => {
     setStockError('');
     try {
       const payload = stockMode === 'carga'
-        ? { add_quantity: value, reason: stockReason }
-        : { counted_free: value, reason: stockReason };
+        ? { add_quantity: value, reason: stockReason, request_id: stockRequestId }
+        : { counted_free: value, reason: stockReason, request_id: stockRequestId };
       const res = await axios.patch(`/api/products/${stockProduct.id_product}/stock`, payload);
       showFlash('success', res.data.message);
       setStockProduct(null);
       fetchProducts();
     } catch (err) {
+      // Si cambió el contenido tras un intento con esta clave, el siguiente envío es una operación nueva
+      if (err.response?.data?.code === 'REQUEST_ID_CONFLICT') setStockRequestId(newRequestId());
       setStockError(err.response?.data?.error || 'Error al actualizar el stock.');
     } finally {
       setStockSubmitting(false);

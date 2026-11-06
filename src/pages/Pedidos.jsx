@@ -148,6 +148,7 @@ const Pedidos = () => {
   const [cancelErrors, setCancelErrors] = useState({});
   const [cancelServerErrors, setCancelServerErrors] = useState({});
   const [cancelRequestId, setCancelRequestId] = useState('');
+  const [cancelWorkshopConfirmed, setCancelWorkshopConfirmed] = useState(false);
 
   // Liberación de unidades conservadas y conciliación de datos anteriores
   const [releaseTarget, setReleaseTarget] = useState(null);
@@ -458,7 +459,7 @@ const Pedidos = () => {
     const data = err.response?.data || {};
     if (data.field_errors) setFieldErrors(fieldErrorsMap(data));
     if (data.code === 'ORDER_STOCK_UNRESOLVED') setStatusBlockers(data.lines || []);
-    if (data.code === 'STALE_ORDER_STATE' && reload) reload();
+    if ((data.code === 'STALE_ORDER_STATE' || data.code === 'REQUEST_ID_CONFLICT') && reload) reload();
     setError(data.error || 'Error al actualizar la orden.');
   };
 
@@ -576,6 +577,7 @@ const Pedidos = () => {
     setCancelErrors({});
     setCancelServerErrors({});
     setCancelRequestId(newRequestId());
+    setCancelWorkshopConfirmed(false);
     try {
       const res = await axios.get(`/api/orders/${order.id_order}`);
       setCancelDetail(res.data);
@@ -600,6 +602,7 @@ const Pedidos = () => {
         return;
       }
       body.treatment = check.payload;
+      body.workshop_control_confirmed = cancelWorkshopConfirmed;
     }
     setCancellingOrder(true);
     setCancelError('');
@@ -1123,6 +1126,7 @@ const Pedidos = () => {
           const conservedLines = linesFor(items, 'conserved_qty');
           const needsConservedDecision = isRevert && isCancelled && conservedLines.length > 0;
           const pendingLines = linesFor(items, 'pending_qty');
+          const deliveredLines = linesFor(items, 'delivered_qty');
           const blockers = statusBlockers.length > 0 ? statusBlockers : (statusDetail?.delivery_blockers || []);
           const deliveryBlocked = statusAction === 'advance' && next === 'entregado' && blockers.length > 0;
           const reviewBlocked = statusDetail?.stock_review_required && (needsTreatment || (isRevert && isCancelled) || (statusAction === 'advance' && next === 'entregado'));
@@ -1295,10 +1299,10 @@ const Pedidos = () => {
                         Devueltas: vuelven al stock general para otros pedidos. Conservadas: quedan fuera del stock para retomar esta orden.
                         No utilizables: consumidas, dañadas o perdidas; no vuelven al inventario.
                       </p>
-                      {currentStatus === 'entregado' && (
+                      {deliveredLines.length > 0 && (
                         <label className="checkbox-row">
                           <input type="checkbox" checked={workshopConfirmed} onChange={(e) => setWorkshopConfirmed(e.target.checked)} />
-                          <span>Confirmo que las unidades devueltas o conservadas están efectivamente bajo control del taller (devolución del cliente).</span>
+                          <span>Confirmo que las unidades entregadas que se devuelven o conservan regresaron efectivamente al taller (devolución del cliente). Entregadas: {deliveredLines.map(l => `${formatQty(l.target / 100)} ${l.unit} de ${l.name}`).join(', ')}.</span>
                         </label>
                       )}
                     </div>
@@ -1467,6 +1471,7 @@ const Pedidos = () => {
           const backedLines = linesFor(detail?.items, 'backed_qty');
           const pendingLines = linesFor(detail?.items, 'pending_qty');
           const conservedLines = linesFor(detail?.items, 'conserved_qty');
+          const deliveredLines = linesFor(detail?.items, 'delivered_qty');
           const reviewBlocked = inProduction && detail.stock_review_required;
           return (
             <div className="modal-overlay">
@@ -1517,6 +1522,12 @@ const Pedidos = () => {
                       <p className="form-hint">
                         Efecto en el saldo: suma las devueltas y el faltante liberado. Las conservadas y las no utilizables no lo modifican.
                       </p>
+                      {deliveredLines.length > 0 && (
+                        <label className="checkbox-row">
+                          <input type="checkbox" checked={cancelWorkshopConfirmed} onChange={(e) => setCancelWorkshopConfirmed(e.target.checked)} />
+                          <span>Confirmo que las unidades entregadas que se devuelven o conservan regresaron efectivamente al taller (devolución del cliente). Esta orden fue entregada: {deliveredLines.map(l => `${formatQty(l.target / 100)} ${l.unit} de ${l.name}`).join(', ')}.</span>
+                        </label>
+                      )}
                     </>
                   )}
 

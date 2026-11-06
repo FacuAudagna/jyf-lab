@@ -135,14 +135,17 @@ CREATE TABLE order_stock_lines (
     conserved_qty DECIMAL(10,2) NOT NULL DEFAULT 0, -- Conservadas para esta orden, fuera del stock general
     pending_since TIMESTAMP,                        -- Antigüedad del compromiso (prioridad de cobertura)
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT order_stock_lines_unique_product UNIQUE (id_order, id_product),
+    delivered_qty DECIMAL(10,2) NOT NULL DEFAULT 0, -- Entregadas al cliente en el ciclo vigente, sin devolución declarada
     CONSTRAINT order_stock_lines_nonnegative CHECK (
       demand_qty >= 0 AND backed_qty >= 0 AND pending_qty >= 0 AND conserved_qty >= 0
     ),
     CONSTRAINT order_stock_lines_demand_explained CHECK (backed_qty + pending_qty = demand_qty),
     CONSTRAINT order_stock_lines_conserved_outside_cycle CHECK (demand_qty = 0 OR conserved_qty = 0),
-    CONSTRAINT order_stock_lines_pending_since CHECK (pending_qty = 0 OR pending_since IS NOT NULL)
+    CONSTRAINT order_stock_lines_pending_since CHECK (pending_qty = 0 OR pending_since IS NOT NULL),
+    CONSTRAINT order_stock_lines_delivered_check CHECK (delivered_qty >= 0 AND delivered_qty <= backed_qty)
 );
+-- Sin unicidad por producto: órdenes anteriores pueden tener renglones repetidos con precios históricos distintos
+CREATE INDEX idx_order_stock_lines_order_product ON order_stock_lines (id_order, id_product);
 CREATE INDEX idx_order_stock_lines_pending
   ON order_stock_lines (id_product, pending_since, id_order_product) WHERE pending_qty > 0;
 
@@ -172,7 +175,10 @@ CREATE TABLE stock_operations (
     operation_type VARCHAR(40) NOT NULL,
     response JSONB NOT NULL,
     created_by INT REFERENCES users(id_user),
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    scope_type VARCHAR(20),          -- 'order' o 'product'
+    scope_id INT,                    -- Orden o producto sobre el que se aplicó
+    request_fingerprint VARCHAR(64)  -- Huella SHA-256 del tipo y contenido de la solicitud
 );
 
 -- 6. Historial de Transiciones de Estado y Taller
@@ -206,4 +212,5 @@ CREATE TABLE schema_migrations (
     applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 INSERT INTO schema_migrations (id, description)
-VALUES ('001_stock_allocation', 'Afectación de stock por orden, faltantes, conservación, auditoría e idempotencia');
+VALUES ('001_stock_allocation', 'Afectación de stock por orden, faltantes, conservación, auditoría e idempotencia'),
+       ('002_stock_delivery_and_operation_scope', 'Unidades entregadas por renglón, alcance de operaciones idempotentes y renglones históricos repetidos');
