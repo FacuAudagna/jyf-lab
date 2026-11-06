@@ -30,5 +30,12 @@ Archivo breve para retomar el trabajo si se compacta el contexto. Orden: `prompt
 - [x] Documentación: implementacion-, verificacion-, guion-demo-stock-y-sprint5.md; docs 03/04/10; guía académica actualizada
 - [x] Commits locales (ver git log)
 
+## Correcciones de la revisión de Codex (C1-C4)
+
+- [x] Regresiones primero (`tests/regression-codex.test.js`, `migration-duplicates.test.js`, `migration-002.test.js`): 9/11 fallaban antes de corregir
+- [x] Migración 002 + dominio + rutas + interfaz; `npm test` 47/47, lint y build OK
+- [x] Navegador: C1 (casilla en cancelación tras retroceso), C2 (replay de carga), C4 (conciliación con duplicados)
+- [x] Migración 002 aplicada a jyf-lab-db con respaldo verificado; 3 órdenes reales siguen sin conciliar (requieren verificación física)
+
 ## Notas de avance
 

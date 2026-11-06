@@ -8,7 +8,7 @@ Se distingue comprobación programática (pruebas automáticas, extracción de t
 
 | Comando | Dónde | Resultado observado |
 | :--- | :--- | :--- |
-| `npm test` | `server/` | 35 pruebas, 35 OK, 0 fallos (≈ 6,6 s). |
+| `npm test` | `server/` | Tras las correcciones de la revisión de Codex: 47 pruebas, 47 OK, 0 fallos. (Primera entrega: 35/35.) |
 | `npx eslint .` | raíz | Sin errores (frontend con entorno navegador; `server/**` con entorno Node/CommonJS). Antes de esta entrega había 97 errores, todos por aplicar el entorno navegador al backend. |
 | `npx vite build` | raíz | Build correcto. |
 | `npm run migrate` | `server/` | Base de trabajo: aplicada una vez; segunda ejecución «Sin migraciones pendientes». |
@@ -24,6 +24,13 @@ Las pruebas usan `jyf_lab_test` (configurable con `TEST_DB_NAME`). `tests/helper
 **`tests/migration.test.js` (3):** base del Sprint 4 (`tests/fixtures/schema-sprint4.sql`) con datos históricos migrada dos veces: saldos, movimientos, órdenes y renglones idénticos; movimientos previos marcados `legacy`; una orden reconstruida, dos en revisión. Base nueva desde `schema.sql` equivalente en columnas y restricciones y sin migraciones pendientes. Orden incierta: entrega y cancelación bloqueadas, 403 al operador, 400 por cantidad inválida, conciliación del administrador con descuento auditado y cobertura, luego entrega.
 
 **`tests/reports.test.js` (12):** matriz de roles JSON y PDF (401/403/200), 400 por tipo inválido; fechas faltantes, inexistentes, formato incorrecto, Desde > Hasta, enumeraciones e ids inválidos o inexistentes. HU25: orden, situaciones superpuestas, retiro vencido no contado como atraso, cliente ausente, rango de un día con 23:59:59 incluido y 00:00 del día siguiente excluido, filtro por entrega, 23 registros en 3 páginas con resumen constante y PDF con las 23 filas. HU26: igualdad con el mínimo, negativo/agotado/crítico, inactivos excluidos, identidad tipo+id, filtro literal `100%`, vacío y PDF 409. HU27: seis estados con ceros, sin duplicar por renglones ni historial, cancelados aparte, promedio, período vacío. HU28: subtotales históricos, cancelados excluidos, inactivos incluidos, orden y desempate. HU29: tipos `cobertura` y `liberacion`, conteo cero, usuario/orden/motivo ausentes, producto inactivo, variación neta solo con producto, filtro «sin usuario». HU30: 60 filas con nombres extensos y acentos en ≥ 3 páginas, `REPORT_EMPTY` en JSON, y que consultar/descargar no cambia datos.
+
+**`tests/regression-codex.test.js` (10), `tests/migration-duplicates.test.js` (1), `tests/migration-002.test.js` (1):** regresiones de la revisión de Codex, escritas antes de corregir y verificadas fallando con el código anterior (9 de 11 casos fallaban; los 2 restantes son controles: claves distintas y error previo al commit).
+- C1: Entregado → Completado → Cancelado y Entregado → En Producción → Pendiente: devolver o conservar sin confirmación se rechaza sin cambios de saldo, movimientos, estado ni eventos; con confirmación, un único evento de devolución declarada; descartar no la exige; conservar con confirmación y liberar después; nuevo ciclo sin entrega no la exige y una nueva entrega vuelve a exigirla.
+- C2: la misma carga con la misma clave, secuencial y con 3 envíos concurrentes, aplica una sola vez y una sola cobertura; claves distintas aplican ambas; el reintento de un conteo no vuelve a aplicarse después de que otra orden tomó unidades; un error previo al commit no guarda éxito.
+- C3: replay válido; la misma clave en otra orden, otro tipo de operación, otro contenido, otro actor, otro producto, otra cantidad y entre Pedidos y Productos → 409 `REQUEST_ID_CONFLICT` sin cambios y sin devolver la orden original.
+- C4: base anterior con dos órdenes con renglones repetidos y precios históricos distintos; migraciones 001+002 una vez y luego sin cambios; operador 403; conciliación por renglón del Admin, entrega sin duplicar existencias; orden Pendiente con duplicados conciliada y llevada a producción con el disponible repartido entre renglones (faltante 0 y 2); detalle comercial idéntico al inicio.
+- Migración 002 sobre una base con la 001 ya aplicada: marca como entregadas solo las unidades de la orden entregada y retrocedida, no altera saldos ni movimientos, segunda ejecución sin cambios.
 
 ## 3. Revisión visual de PDF
 
@@ -55,11 +62,22 @@ Chrome con la base demo `jyf_lab_demo` (backend `DB_NAME=jyf_lab_demo node index
 
 **Límite:** la revisión de tablet fue por emulación de viewport en escritorio, no en el dispositivo Galaxy Tab A11.
 
+### Revisión en navegador de las correcciones (05/11/2026, posterior)
+
+Base demo recreada; Chrome en escritorio:
+- C1: una orden entregada retrocedida a Completado muestra en la cancelación la casilla de devolución con las unidades entregadas; sin marcarla el servidor rechaza con el mensaje junto al formulario; marcada, cancela y devuelve.
+- C2: la carga desde Productos envía `request_id`; reenviar exactamente ese cuerpo devolvió `idempotent_replay` y el saldo siguió en 11. Se corrigió el doble punto del mensaje («unid..»).
+- C4: una orden histórica con dos renglones del mismo producto (12.000 y 11.000) muestra ambos en «Conciliar inventario»; conciliados con descuento ahora, el saldo pasó de 10 a 5 y los precios y subtotales quedaron intactos.
+
 ## 5. Datos de demostración
 
 `cd server && node scripts/seed-demo.js` recrea `jyf_lab_demo` (rechaza otra base que no termine en `_demo`/`_test` o que sea la de trabajo) ejecutando los flujos reales por la API. Cuentas solo de esa base: `admin@demo.local` y `operador@demo.local`, clave `demo1234`. Para usarla: `DB_NAME=jyf_lab_demo node index.js`.
 
-## 6. Pendientes reales
+## 6. Base de trabajo
+
+Migración 001 aplicada el 05/11/2026 (respaldo `jyf-lab-db-antes-migracion-001-20261105-223846.dump`) y Migración 002 aplicada después de las correcciones (respaldo `jyf-lab-db-antes-migracion-002-20261105-230946.dump`, restauración comprobada, ensayo doble en copia). Ambas sin cambios en saldos, órdenes, renglones ni movimientos.
+
+## 7. Pendientes reales
 
 - **Conciliación de ORD-00098, ORD-00101 y ORD-00102** en la base de trabajo: requiere verificación física de Facundo (qué unidades existen y si el saldo ya las descontó). Hasta entonces no se pueden entregar, cancelar desde producción ni retroceder a estados previos.
 - Prueba en el dispositivo físico de referencia.
