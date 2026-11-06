@@ -23,6 +23,7 @@ En `App.jsx`, toda la aplicación está envuelta en tres capas principales:
    - `/productos`: Catálogo comercial de productos terminados. Todos lo consultan; alta, edición, stock y baja solo para Admin.
    - `/insumos`: Gestión de inventario de materias primas (Sprint 2: HU05 a HU11).
    - `/usuarios`: Administración de usuarios y asignación de roles (solo Admin).
+   - `/informes`: Listados e informes del Sprint 5 (HU25 a HU30). Admin y Operador; las vistas de presupuestos y productos solicitados solo se muestran al Admin. La vista activa se indica con `?vista=` (`seguimiento`, `stock-critico`, `presupuestos`, `productos-solicitados`, `movimientos`).
    - `/clientes` y `/disenos`: Vistas reservadas para próximos sprints.
  - **Ruta Catch-all**: `<Route path="*" element={<Navigate to="/dashboard" replace />} />`. Redirige cualquier URL no reconocida.
 
@@ -31,8 +32,9 @@ En `App.jsx`, toda la aplicación está envuelta en tres capas principales:
 Todas las pantallas usan la misma base visual y de comportamiento:
 
 - `src/styles/ui.css`: estilos globales (botones, tablas, filtros, paginación, etiquetas, mensajes, modales, formularios). Se importa una sola vez en `main.jsx`.
-- `src/components/`: `AlertMessage` (mensajes de éxito/advertencia/error/información), `ConfirmModal` (confirmaciones en lugar de `window.confirm`), `Pagination` y `StatusBadge`.
-- `src/hooks/`: `usePagination` (paginado en memoria) y `useFlash` (mensajes temporales de la página).
+- `src/components/`: `AlertMessage` (mensajes de éxito/advertencia/error/información), `ConfirmModal` (confirmaciones en lugar de `window.confirm`), `Pagination`, `StatusBadge`, `OrderDetailModal` (ficha técnica de solo lectura, usada en Pedidos e Informes) y `StockDistribution` (cantidades por renglón con errores junto al campo).
+- `src/hooks/`: `usePagination` (paginado en memoria), `useFlash` (mensajes temporales de la página) y `useReport` (filtros en edición vs. aplicados, paginación de servidor y descarga PDF de Informes).
+- `src/utils/stockLabels.js` y `distribution.js`: nombres de movimientos/tratamientos de inventario y validación de distribuciones.
 - `src/utils/`: `format.js` (moneda, cantidades y fechas en formato argentino) y `orderStatus.js` (nombres, colores y secuencia de estados de pedidos).
 
 ### Diseño responsive (tablet Galaxy Tab A11)

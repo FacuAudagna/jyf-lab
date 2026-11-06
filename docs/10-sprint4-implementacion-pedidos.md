@@ -5,6 +5,8 @@
 **Alumno:** Facundo Audagna  
 **Fecha:** Septiembre 2026  
 
+> **Actualización 05/11/2026:** el descuento y reintegro de stock descriptos en este documento corresponden a la entrega del Sprint 4. Fueron corregidos (reintegro según recuperabilidad, faltantes por orden con bloqueo de entrega, trabajo conservado y conciliación): ver `docs/sprint-5/implementacion-stock-y-sprint5.md`.
+
 ---
 
 ## 1. Resumen Ejecutivo del Sprint

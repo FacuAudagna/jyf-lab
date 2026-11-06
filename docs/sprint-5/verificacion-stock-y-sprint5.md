@@ -1,0 +1,65 @@
+# Verificación - Corrección de stock y Sprint 5
+
+**Fecha de ejecución:** 05/11/2026 · Entorno: Windows 11, Node 24.11.1, PostgreSQL 17.9 (puerto 5433).
+
+Se distingue comprobación programática (pruebas automáticas, extracción de texto) de revisión visual (capturas de pantalla y PDF renderizados).
+
+## 1. Comandos y resultados
+
+| Comando | Dónde | Resultado observado |
+| :--- | :--- | :--- |
+| `npm test` | `server/` | 35 pruebas, 35 OK, 0 fallos (≈ 6,6 s). |
+| `npx eslint .` | raíz | Sin errores (frontend con entorno navegador; `server/**` con entorno Node/CommonJS). Antes de esta entrega había 97 errores, todos por aplicar el entorno navegador al backend. |
+| `npx vite build` | raíz | Build correcto. |
+| `npm run migrate` | `server/` | Base de trabajo: aplicada una vez; segunda ejecución «Sin migraciones pendientes». |
+
+### Base de pruebas
+
+Las pruebas usan `jyf_lab_test` (configurable con `TEST_DB_NAME`). `tests/helpers/env.js` rechaza cualquier base que no termine en `_test` o que coincida con `DB_NAME` de `server/.env`, fija un secreto JWT de prueba y vacía la configuración SMTP (no se envían correos). Cada archivo recrea el esquema `public` de esa base. `migration.test.js` usa además `jyf_lab_schema_test`. Ejecutan contra PostgreSQL real, sin mocks.
+
+## 2. Cobertura de las pruebas
+
+**`tests/stock.test.js` (20):** todos los casos de la sección 5 de la orden: avance 10→6 y conservación hasta Entregado; cancelación sin afectación; recuperación total, parcial (3/0/1 → 9 → reactivar 5), conservación parcial (3/1/0 → 9 → reactivar 6), todo conservado, todo perdido; decisión obligatoria sobre conservadas; retrocesos internos sin movimientos; retroceso desde Entregado con confirmación del taller; saldo 4/demanda 6 (sin confirmar nada cambia; confirmado -2; entrega rechazada con `ORDER_STOCK_UNRESOLVED`; cargas 1+1 regularizan y permiten entregar sin otro descuento); déficit previo -2 con nueva demanda 3 (faltante 3); cancelación con faltante (+2 liberación +3 reintegro = 3); dos pedidos y carga parcial con prioridad estable; conteo `F - P`; solicitud repetida con `request_id`, doble clic simultáneo (200 + 409 `STALE_ORDER_STATE`) y «Avanzar igual» con versión vieja; cantidades negativas, superiores, `abc`, `Infinity`, `1.234`, `1e1`, renglones duplicados o ajenos (400, sin cambios ni transacciones `idle in transaction`); edición conservando el vínculo con conservadas y liberación; permisos (operador sin carga ni conciliación, 401 sin sesión); concurrencia de 4 entradas a producción + 2 cargas y de cancelaciones + carga sobre el mismo producto sin bloqueos cruzados ni doble asignación.
+
+**`tests/migration.test.js` (3):** base del Sprint 4 (`tests/fixtures/schema-sprint4.sql`) con datos históricos migrada dos veces: saldos, movimientos, órdenes y renglones idénticos; movimientos previos marcados `legacy`; una orden reconstruida, dos en revisión. Base nueva desde `schema.sql` equivalente en columnas y restricciones y sin migraciones pendientes. Orden incierta: entrega y cancelación bloqueadas, 403 al operador, 400 por cantidad inválida, conciliación del administrador con descuento auditado y cobertura, luego entrega.
+
+**`tests/reports.test.js` (12):** matriz de roles JSON y PDF (401/403/200), 400 por tipo inválido; fechas faltantes, inexistentes, formato incorrecto, Desde > Hasta, enumeraciones e ids inválidos o inexistentes. HU25: orden, situaciones superpuestas, retiro vencido no contado como atraso, cliente ausente, rango de un día con 23:59:59 incluido y 00:00 del día siguiente excluido, filtro por entrega, 23 registros en 3 páginas con resumen constante y PDF con las 23 filas. HU26: igualdad con el mínimo, negativo/agotado/crítico, inactivos excluidos, identidad tipo+id, filtro literal `100%`, vacío y PDF 409. HU27: seis estados con ceros, sin duplicar por renglones ni historial, cancelados aparte, promedio, período vacío. HU28: subtotales históricos, cancelados excluidos, inactivos incluidos, orden y desempate. HU29: tipos `cobertura` y `liberacion`, conteo cero, usuario/orden/motivo ausentes, producto inactivo, variación neta solo con producto, filtro «sin usuario». HU30: 60 filas con nombres extensos y acentos en ≥ 3 páginas, `REPORT_EMPTY` en JSON, y que consultar/descargar no cambia datos.
+
+## 3. Revisión visual de PDF
+
+Generados desde la base demo y desde una base de prueba con un motivo de ~8.400 caracteres y 40 filas adicionales; renderizados a PNG con PyMuPDF e inspeccionados:
+
+| Archivo | Páginas | Revisado |
+| :--- | :--- | :--- |
+| `jyf-seguimiento-pedidos` | 2 | Encabezado repetido, «(continuación)», nombres largos con «» y ñ en varias líneas, resumen, aclaraciones, «Página X de Y». |
+| `jyf-stock-critico` | 1 | Unidades por ítem, negativos, «igual al mínimo», faltante de pedidos. |
+| `jyf-presupuestos-periodo` | 1 | Seis estados, importes con formato argentino, cancelados aparte. |
+| `jyf-productos-solicitados` | 1 | Producto inactivo identificado, cantidades con unidad. |
+| `jyf-movimientos-stock` (demo) | 3 | Signos, «asigna 1» en cobertura, usuario/orden en dos líneas. |
+| `jyf-movimientos-stock` (caso largo) | 13 | La fila de ~8.400 caracteres ocupa 6 páginas: las 1.260 palabras del motivo aparecen completas y en orden (verificación por extracción de texto); las 40 filas cortas presentes. |
+
+**Problema detectado y corregido:** una fila de 3 líneas se partía 2+1 entre páginas; ahora solo se parten filas más altas que una página completa.
+
+## 4. Revisión en navegador
+
+Chrome con la base demo `jyf_lab_demo` (backend `DB_NAME=jyf_lab_demo node index.js`, Vite en 5173), como Admin y como Operador:
+
+- Cancelación de una orden En Producción: errores junto a cada renglón con distribución incompleta; con 2/0/1 y 0/1/0 el mensaje distingue devuelto, conservado y no utilizable; la fila muestra «Conservadas 1».
+- Reactivación con decisión sobre conservadas: reutiliza sin nuevo descuento.
+- Entrega de una orden con faltante: bloqueo con detalle y botón deshabilitado. Carga de 5 en Productos con vista previa (-2 → 3, respalda 2) y aviso de cobertura; historial con «Cobertura de faltante · asigna 2».
+- Conciliación de una orden marcada (Admin) registrada; el Operador no ve la acción y su cancelación queda bloqueada con aviso.
+- Informes: cinco vistas sin errores de consola; filtros sin consultar con aviso y resultado previo intacto; Desde > Hasta con error junto al campo; «Ver ficha» abre la ficha de solo lectura; estado vacío con PDF deshabilitado; descarga PDF (interceptada para no guardar archivos) con nombre `jyf-seguimiento-pedidos-2026-11-05.pdf` y aviso de 5 registros. Operador: solo tres vistas; URL directa a presupuestos muestra la primera vista; API JSON y PDF devuelven 403.
+- Resoluciones: escritorio 1920 × 911. La ventana de Chrome no se pudo redimensionar (maximizada), por lo que 1006 × 601 y 601 × 1006 se revisaron cargando la app en un iframe de ese tamaño en el mismo origen (mismo CSS y media queries). Sin desborde de página en ambas orientaciones; la tabla de movimientos (8 columnas) usa el scroll interno de la tarjeta en horizontal y tarjetas en vertical.
+
+**Problemas detectados y corregidos durante la revisión:** búsqueda de Pedidos que mostraba una respuesta anterior llegada tarde (control de secuencia); N.º de orden partido en Informes; pestañas de Informes con scroll horizontal (ahora envuelven); tabla de distribución con columna oculta tras el scroll en vertical (ahora entra completa); columna «Detalle» del historial demasiado angosta; selector de conciliación alineado a la derecha.
+
+**Límite:** la revisión de tablet fue por emulación de viewport en escritorio, no en el dispositivo Galaxy Tab A11.
+
+## 5. Datos de demostración
+
+`cd server && node scripts/seed-demo.js` recrea `jyf_lab_demo` (rechaza otra base que no termine en `_demo`/`_test` o que sea la de trabajo) ejecutando los flujos reales por la API. Cuentas solo de esa base: `admin@demo.local` y `operador@demo.local`, clave `demo1234`. Para usarla: `DB_NAME=jyf_lab_demo node index.js`.
+
+## 6. Pendientes reales
+
+- **Conciliación de ORD-00098, ORD-00101 y ORD-00102** en la base de trabajo: requiere verificación física de Facundo (qué unidades existen y si el saldo ya las descontó). Hasta entonces no se pueden entregar, cancelar desde producción ni retroceder a estados previos.
+- Prueba en el dispositivo físico de referencia.
