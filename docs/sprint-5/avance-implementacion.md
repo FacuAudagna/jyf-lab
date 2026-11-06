@@ -37,5 +37,11 @@ Archivo breve para retomar el trabajo si se compacta el contexto. Orden: `prompt
 - [x] Navegador: C1 (casilla en cancelación tras retroceso), C2 (replay de carga), C4 (conciliación con duplicados)
 - [x] Migración 002 aplicada a jyf-lab-db con respaldo verificado; 3 órdenes reales siguen sin conciliar (requieren verificación física)
 
+## C5 (segunda revisión de Codex)
+
+- [x] Regla única del ciclo `server/db/cycleSql.js` (002, 003 y conciliación); migración correctiva `003_fix_delivered_cycle`
+- [x] `tests/migration-003.test.js` (3): fallan con la regla anterior; `npm test` 50/50, lint y build OK
+- [x] 003 aplicada a jyf-lab-db con respaldo verificado (0 renglones corregidos); órdenes ORD-00098/00101/00102 siguen sin conciliar
+
 ## Notas de avance
 

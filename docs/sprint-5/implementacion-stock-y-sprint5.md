@@ -189,5 +189,9 @@ HU15 (consumo de insumos), facturación, pagos, ABM integral de Clientes y Dise�
 
 **Migración 002** (`server/db/migrations/002_stock_delivery_and_operation_scope.js`): agrega `delivered_qty` (con `CHECK delivered_qty <= backed_qty`) y la completa para órdenes entregadas en su ciclo vigente según el historial, agrega `scope_type`, `scope_id` y `request_fingerprint` a `stock_operations` y quita la unicidad por producto. Es aditiva e idempotente; no modifica la 001 ya aplicada. `schema.sql` incluye ambas.
 
+### C5 - ciclo vigente tras reactivar directamente en Completado
+
+La 002 buscaba el inicio del ciclo solo en transiciones hacia En Producción; una reactivación Cancelado → Completado heredaba la entrega del ciclo anterior y exigía una devolución declarada inexistente. **Regla única** en `server/db/cycleSql.js`: un ciclo comienza en la última transición que **entra** al conjunto con stock afectado (En Producción, Completado, Entregado) desde fuera de él (Pendiente, En Diseño, Cancelado o alta); los retrocesos internos pertenecen al mismo ciclo. La usan la 002, la 003 y la conciliación (`domain/stock.js`), de modo que no hay predicados divergentes. La **Migración 003** (`003_fix_delivered_cycle.js`) pone `delivered_qty = 0` solo en renglones de órdenes En Producción o Completado cuyo historial no registra una entrega posterior al inicio del ciclo vigente; no toca saldos, movimientos, precios, subtotales, historial ni entregas legítimas, y no modifica la 001. Es idempotente.
+
 **Estado de la base de trabajo (05/11/2026, posterior):** respaldada en `server/backups/jyf-lab-db-antes-migracion-002-20261105-230946.dump`, restauración comprobada, migración ensayada dos veces en la copia y aplicada; saldo total 64, 6 órdenes, 10 renglones, 3 eventos, sin cambios. Las 3 órdenes reales siguen pendientes de conciliación física (ORD-00098, ORD-00101, ORD-00102).
 

@@ -8,7 +8,7 @@ Se distingue comprobación programática (pruebas automáticas, extracción de t
 
 | Comando | Dónde | Resultado observado |
 | :--- | :--- | :--- |
-| `npm test` | `server/` | Tras las correcciones de la revisión de Codex: 47 pruebas, 47 OK, 0 fallos. (Primera entrega: 35/35.) |
+| `npm test` | `server/` | Tras C5: 50 pruebas, 50 OK, 0 fallos. (C1-C4: 47/47; primera entrega: 35/35.) |
 | `npx eslint .` | raíz | Sin errores (frontend con entorno navegador; `server/**` con entorno Node/CommonJS). Antes de esta entrega había 97 errores, todos por aplicar el entorno navegador al backend. |
 | `npx vite build` | raíz | Build correcto. |
 | `npm run migrate` | `server/` | Base de trabajo: aplicada una vez; segunda ejecución «Sin migraciones pendientes». |
@@ -31,6 +31,8 @@ Las pruebas usan `jyf_lab_test` (configurable con `TEST_DB_NAME`). `tests/helper
 - C3: replay válido; la misma clave en otra orden, otro tipo de operación, otro contenido, otro actor, otro producto, otra cantidad y entre Pedidos y Productos → 409 `REQUEST_ID_CONFLICT` sin cambios y sin devolver la orden original.
 - C4: base anterior con dos órdenes con renglones repetidos y precios históricos distintos; migraciones 001+002 una vez y luego sin cambios; operador 403; conciliación por renglón del Admin, entrega sin duplicar existencias; orden Pendiente con duplicados conciliada y llevada a producción con el disponible repartido entre renglones (faltante 0 y 2); detalle comercial idéntico al inicio.
 - Migración 002 sobre una base con la 001 ya aplicada: marca como entregadas solo las unidades de la orden entregada y retrocedida, no altera saldos ni movimientos, segunda ejecución sin cambios.
+
+**`tests/migration-003.test.js` (3), C5:** historial «entrega → retroceso → cancelación → reactivación directa en Completado». (1) Base con la 001 y la 002 aplicadas y el estado erróneo reproducido: la 003 corrige solo ese renglón (`delivered_qty` 4 → 0), conserva la entrega legítima de otra orden que se entregó de nuevo, y deja idénticos saldos, movimientos, detalle comercial, historial y eventos; segunda ejecución sin cambios. (2) Cancelar el ciclo nuevo con las 4 devueltas es aceptado sin confirmar devolución, no crea evento de devolución declarada y el saldo pasa de 6 a 10; la orden con entrega legítima sigue exigiéndola. (3) Mismo historial en conciliación pendiente: la conciliación no marca el ciclo nuevo como entregado. Verificado que con el predicado anterior las tres fallan.
 
 ## 3. Revisión visual de PDF
 
@@ -76,6 +78,8 @@ Base demo recreada; Chrome en escritorio:
 ## 6. Base de trabajo
 
 Migración 001 aplicada el 05/11/2026 (respaldo `jyf-lab-db-antes-migracion-001-20261105-223846.dump`) y Migración 002 aplicada después de las correcciones (respaldo `jyf-lab-db-antes-migracion-002-20261105-230946.dump`, restauración comprobada, ensayo doble en copia). Ambas sin cambios en saldos, órdenes, renglones ni movimientos.
+
+Migración 003 (C5): respaldo `jyf-lab-db-antes-migracion-003-20261105-232444.dump` con restauración comprobada, ensayo en copia y aplicación a `jyf-lab-db`; corrigió 0 renglones (la base real no tenía órdenes afectadas) y dejó idénticos órdenes (6), renglones (10), saldo total (64), movimientos (0), eventos (3) e historial (19).
 
 ## 7. Pendientes reales
 
