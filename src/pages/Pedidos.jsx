@@ -342,9 +342,10 @@ const Pedidos = () => {
   const draftSubtotal = selectedProduct && !draftQtyCheck.error ? lineSubtotal(draftQtyCheck.cents, draftPrice) : 0;
   const addedProductIds = new Set(orderForm.items.map(it => it.id_product));
   const searchTerm = normalizeText(productSearch);
+  // Los resultados aparecen solo mientras hay texto de búsqueda
   const productResults = searchTerm
     ? productsCatalog.filter(p => normalizeText(p.name).includes(searchTerm))
-    : productsCatalog;
+    : [];
 
   const focusLater = (getElement) => setTimeout(() => getElement()?.focus(), 0);
 
@@ -1128,15 +1129,15 @@ const Pedidos = () => {
                           onChange={(e) => handleProductSearchChange(e.target.value)}
                           onKeyDown={preventEnterSubmit}
                           aria-describedby="product-search-hint"
-                          aria-controls="product-results"
+                          aria-controls={productResults.length > 0 ? 'product-results' : undefined}
                         />
                       </div>
                       <span id="product-search-hint" className="form-hint">
-                        Ninguna opción se elige automáticamente: pulsá «Elegir» en el producto que querés agregar.
+                        Escribí parte del nombre para ver los productos sugeridos. Ninguna opción se elige automáticamente: pulsá «Elegir» en el que querés agregar.
                       </span>
                     </div>
 
-                    {productsCatalog.length === 0 ? (
+                    {!searchTerm ? null : productsCatalog.length === 0 ? (
                       <p className="form-hint">No hay productos activos en el catálogo.</p>
                     ) : productResults.length === 0 ? (
                       <p className="form-hint" role="status">No hay productos activos que coincidan con «{productSearch.trim()}».</p>
