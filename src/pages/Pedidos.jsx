@@ -23,7 +23,7 @@ import {
 import {
   STATUS_FLOW, NEXT_STATUS, STATUS_COLORS, statusLabel
 } from '../utils/orderStatus';
-import { newRequestId, toCents } from '../utils/stockLabels';
+import { newRequestId, toCents, parseQtyField } from '../utils/stockLabels';
 import './Pedidos.css';
 
 const PAGE_SIZE = 5;
@@ -56,6 +56,30 @@ const statusPillStyle = (status) => ({
 });
 
 const EMPTY_QUICK_CLIENT = { name: '', phone: '', email: '' };
+
+// ── Carga de productos del pedido ──
+// Mismo contrato que el servidor (domain/qty.js): mayor a cero, hasta dos decimales, NUMERIC(10,2)
+const MAX_QTY_CENTS = 9999999999;
+const checkQty = (text) => {
+  if (String(text ?? '').trim().startsWith('-')) return { error: 'La cantidad no puede ser negativa.' };
+  const cents = parseQtyField(text);
+  if (cents === null) return { error: 'Indicá la cantidad.' };
+  if (Number.isNaN(cents)) return { error: 'La cantidad debe ser un número con hasta dos decimales.' };
+  if (cents === 0) return { error: 'La cantidad debe ser mayor a cero.' };
+  if (cents > MAX_QTY_CENTS) return { error: 'La cantidad supera el máximo admitido.' };
+  return { cents };
+};
+// Centésimos a texto decimal para la API ("2.50")
+const centsText = (cents) => `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
+// Subtotal con el mismo redondeo que aplica el servidor al guardar
+const lineSubtotal = (cents, unitPrice) => (cents ? Math.round((cents * Math.round(unitPrice * 100)) / 100) / 100 : 0);
+// Un renglón cargado de la base mantiene su subtotal histórico mientras no cambie su cantidad
+const itemSubtotal = (item) => {
+  if (item.loaded && item.quantity === item.loaded.quantity) return item.loaded.subtotal;
+  return lineSubtotal(checkQty(item.quantity).cents, item.unit_price);
+};
+const normalizeText = (value) => String(value || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+const lineQtyId = (index) => `order-line-qty-${index}`;
 
 // Renglones de la orden con su objetivo (centésimos) para un formulario de distribución
 const linesFor = (items, field) => (items || [])
@@ -115,6 +139,16 @@ const Pedidos = () => {
   const [orderFormNotice, setOrderFormNotice] = useState('');
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [pastDateWarning, setPastDateWarning] = useState('');
+
+  // Selección previa a incorporar un producto: borrador separado de orderForm.items
+  const [productSearch, setProductSearch] = useState('');
+  const [selectedProductId, setSelectedProductId] = useState(null);
+  const [draftQty, setDraftQty] = useState('1');
+  const [pickerNotice, setPickerNotice] = useState('');
+  const [pendingSelectionWarning, setPendingSelectionWarning] = useState(false);
+  const productSearchRef = useRef(null);
+  const draftQtyRef = useRef(null);
+  const selectionRef = useRef(null);
 
   // Ficha Técnica (HU21)
   const [detailOrderId, setDetailOrderId] = useState(null);
@@ -220,20 +254,25 @@ const Pedidos = () => {
   };
 
   // ── Alta / Edición (HU20) ──
+  // Ningún borrador de búsqueda o selección pasa de una orden a otra
+  const resetProductPicker = () => {
+    setProductSearch('');
+    setSelectedProductId(null);
+    setDraftQty('1');
+    setPickerNotice('');
+    setPendingSelectionWarning(false);
+  };
+
+  const closeOrderModal = () => {
+    setShowOrderModal(false);
+    resetProductPicker();
+  };
+
+  // El alta empieza sin productos: cada renglón se incorpora solo por elección explícita
   const handleOpenCreateOrder = () => {
     setIsEditingOrder(false);
     const suggested = new Date();
     suggested.setDate(suggested.getDate() + 3);
-
-    const first = productsCatalog[0];
-    const initialItem = first ? {
-      id_product: first.id_product,
-      name: first.name,
-      unit_of_measurement: first.unit_of_measurement || 'unid.',
-      unit_price: parseFloat(first.price),
-      quantity: 1,
-      subtotal: parseFloat(first.price)
-    } : null;
 
     setOrderForm({
       id_order: '',
@@ -241,12 +280,13 @@ const Pedidos = () => {
       id_customer: '',
       delivery_date: toInputDate(suggested),
       observaciones: '',
-      items: initialItem ? [initialItem] : [],
+      items: [],
       frozenPrices: {},
       conserved: {}
     });
     setOrderFormError('');
     setOrderFormNotice('');
+    resetProductPicker();
     setShowOrderModal(true);
   };
 
@@ -255,14 +295,18 @@ const Pedidos = () => {
     try {
       const res = await axios.get(`/api/orders/${order.id_order}`);
       const data = res.data;
-      const formattedItems = data.items.map(it => ({
-        id_product: it.id_product,
-        name: it.product_name,
-        unit_of_measurement: it.unit_of_measurement,
-        unit_price: parseFloat(it.unit_price_applied),
-        quantity: parseFloat(it.quantity),
-        subtotal: parseFloat(it.subtotal)
-      }));
+      const formattedItems = data.items.map(it => {
+        const quantity = String(parseFloat(it.quantity));
+        return {
+          key: `line-${it.id_order_product}`,
+          id_product: it.id_product,
+          name: it.product_name,
+          unit_of_measurement: it.unit_of_measurement || 'unid.',
+          unit_price: parseFloat(it.unit_price_applied),
+          quantity,
+          loaded: { quantity, subtotal: parseFloat(it.subtotal) }
+        };
+      });
 
       setIsEditingOrder(true);
       setOrderForm({
@@ -279,6 +323,7 @@ const Pedidos = () => {
       });
       setOrderFormError('');
       setOrderFormNotice('');
+      resetProductPicker();
       setShowOrderModal(true);
     } catch (err) {
       console.error(err);
@@ -286,57 +331,120 @@ const Pedidos = () => {
     }
   };
 
-  const handleAddItemRow = () => {
-    const usedIds = new Set(orderForm.items.map(it => it.id_product));
-    const defaultProd = productsCatalog.find(p => !usedIds.has(p.id_product));
-    if (!defaultProd) {
-      setOrderFormError('Todos los productos activos del catálogo ya están en la orden. Ajustá las cantidades de los renglones existentes.');
+  // Precio que tomaría el producto: el congelado de esta orden si ya lo tenía, si no el vigente
+  const priceFor = (product) => orderForm.frozenPrices?.[product.id_product] ?? parseFloat(product.price);
+
+  const selectedProduct = selectedProductId === null
+    ? null
+    : productsCatalog.find(p => p.id_product === selectedProductId) || null;
+  const draftQtyCheck = checkQty(draftQty);
+  const draftPrice = selectedProduct ? priceFor(selectedProduct) : 0;
+  const draftSubtotal = selectedProduct && !draftQtyCheck.error ? lineSubtotal(draftQtyCheck.cents, draftPrice) : 0;
+  const addedProductIds = new Set(orderForm.items.map(it => it.id_product));
+  const searchTerm = normalizeText(productSearch);
+  const productResults = searchTerm
+    ? productsCatalog.filter(p => normalizeText(p.name).includes(searchTerm))
+    : productsCatalog;
+
+  const focusLater = (getElement) => setTimeout(() => getElement()?.focus(), 0);
+
+  const clearSelection = () => {
+    setSelectedProductId(null);
+    setDraftQty('1');
+    setPendingSelectionWarning(false);
+  };
+
+  // Cambiar el texto invalida la selección: no queda elegido un producto distinto de lo que se busca
+  const handleProductSearchChange = (value) => {
+    setProductSearch(value);
+    setPickerNotice('');
+    if (selectedProductId !== null) clearSelection();
+  };
+
+  const handleChooseProduct = (product) => {
+    if (addedProductIds.has(product.id_product)) {
+      const index = orderForm.items.findIndex(it => it.id_product === product.id_product);
+      setPickerNotice(`«${product.name}» ya está en el pedido: modificá su cantidad en el detalle.`);
+      focusLater(() => document.getElementById(lineQtyId(index)));
       return;
     }
-    const unitPrice = orderForm.frozenPrices?.[defaultProd.id_product] ?? parseFloat(defaultProd.price);
-    setOrderForm(prev => ({
-      ...prev,
-      items: [...prev.items, {
-        id_product: defaultProd.id_product,
-        name: defaultProd.name,
-        unit_of_measurement: defaultProd.unit_of_measurement || 'unid.',
-        unit_price: unitPrice,
-        quantity: 1,
-        subtotal: unitPrice
-      }]
-    }));
+    setSelectedProductId(product.id_product);
+    setDraftQty('1');
+    setPendingSelectionWarning(false);
+    setPickerNotice('');
+    focusLater(() => draftQtyRef.current);
+  };
+
+  const handleDiscardSelection = () => {
+    clearSelection();
+    setPickerNotice('Selección descartada. Los productos del pedido no cambiaron.');
+    focusLater(() => productSearchRef.current);
+  };
+
+  // Único punto de incorporación de renglones: producto elegido y cantidad válida
+  const handleAddSelection = () => {
+    if (!selectedProduct) return;
+    if (draftQtyCheck.error) {
+      draftQtyRef.current?.focus();
+      return;
+    }
+    const product = selectedProduct;
+    if (orderForm.items.some(it => it.id_product === product.id_product)) {
+      clearSelection();
+      setPickerNotice(`«${product.name}» ya está en el pedido: modificá su cantidad en el detalle.`);
+      return;
+    }
+    const unit = product.unit_of_measurement || 'unid.';
+    const quantity = String(draftQtyCheck.cents / 100);
+    const newItem = {
+      key: `new-${product.id_product}`,
+      id_product: product.id_product,
+      name: product.name,
+      unit_of_measurement: unit,
+      unit_price: draftPrice,
+      quantity
+    };
+    // El duplicado se vuelve a comprobar contra el estado vigente (doble clic, Enter seguido de clic)
+    setOrderForm(prev => (prev.items.some(it => it.id_product === product.id_product)
+      ? prev
+      : { ...prev, items: [...prev.items, newItem] }));
+    clearSelection();
+    setProductSearch('');
+    setOrderFormError('');
+    setPickerNotice(`Agregado al pedido: ${formatQty(quantity)} ${unit} de ${product.name} (${formatMoney(draftSubtotal)}).`);
+    focusLater(() => productSearchRef.current);
+  };
+
+  // Enter dentro de la carga de productos nunca envía el formulario
+  const preventEnterSubmit = (e) => {
+    if (e.key === 'Enter') e.preventDefault();
   };
 
   const handleRemoveItemRow = (index) => {
+    const removed = orderForm.items[index];
     setOrderForm(prev => ({ ...prev, items: prev.items.filter((_, idx) => idx !== index) }));
+    if (removed) setPickerNotice(`Se quitó «${removed.name}» del pedido.`);
   };
 
-  const handleProductChange = (index, productId) => {
-    const selectedProd = productsCatalog.find(p => p.id_product === parseInt(productId));
-    if (!selectedProd) return;
-    setOrderForm(prev => {
-      const unitPrice = prev.frozenPrices?.[selectedProd.id_product] ?? parseFloat(selectedProd.price);
-      const items = prev.items.map((item, idx) => idx !== index ? item : {
-        ...item,
-        id_product: selectedProd.id_product,
-        name: selectedProd.name,
-        unit_of_measurement: selectedProd.unit_of_measurement || 'unid.',
-        unit_price: unitPrice,
-        subtotal: item.quantity * unitPrice
-      });
-      return { ...prev, items };
-    });
-  };
-
+  // La cantidad se guarda como texto: se valida antes de agregar o guardar, sin corregirla al tipear
   const handleQuantityChange = (index, value) => {
-    const qty = parseFloat(value) || 0;
     setOrderForm(prev => ({
       ...prev,
-      items: prev.items.map((item, idx) => idx !== index ? item : { ...item, quantity: qty, subtotal: qty * item.unit_price })
+      items: prev.items.map((item, idx) => idx !== index ? item : { ...item, quantity: value })
     }));
   };
 
-  const totalBudgeted = orderForm.items.reduce((acc, it) => acc + (it.subtotal || 0), 0);
+  const lineQtyError = (item) => {
+    const check = checkQty(item.quantity);
+    if (check.error) return check.error;
+    const conserved = orderForm.conserved?.[item.id_product];
+    if (conserved && check.cents < Math.round(conserved * 100)) {
+      return `No puede ser menor que las ${formatQty(conserved)} ${item.unit_of_measurement} conservadas.`;
+    }
+    return '';
+  };
+
+  const totalBudgeted = orderForm.items.reduce((acc, it) => acc + itemSubtotal(it), 0);
 
   // En la edición, conservar la fecha original de una orden atrasada no requiere confirmación
   const isPastDeliveryDate = orderForm.delivery_date
@@ -351,7 +459,7 @@ const Pedidos = () => {
         id_customer: orderForm.id_customer,
         delivery_date: orderForm.delivery_date,
         observaciones: orderForm.observaciones,
-        items: orderForm.items.map(it => ({ id_product: it.id_product, quantity: Number(it.quantity).toFixed(2) })),
+        items: orderForm.items.map(it => ({ id_product: it.id_product, quantity: centsText(checkQty(it.quantity).cents) })),
         confirm_past_date: confirmPastDate,
         expected_version: isEditingOrder ? orderForm.row_version : undefined
       };
@@ -360,7 +468,7 @@ const Pedidos = () => {
         : await axios.post('/api/orders', payload);
       setPastDateWarning('');
       showFlash('success', res.data.message || 'Orden guardada correctamente.');
-      setShowOrderModal(false);
+      closeOrderModal();
       fetchOrders();
     } catch (err) {
       if (err.response?.data?.code === 'PAST_DELIVERY_DATE') {
@@ -376,6 +484,13 @@ const Pedidos = () => {
 
   const handleSubmitOrder = async (e) => {
     e.preventDefault();
+    // Una selección sin agregar no se incorpora ni se descarta en silencio: se resuelve antes de guardar
+    if (selectedProduct) {
+      setOrderFormError('');
+      setPendingSelectionWarning(true);
+      focusLater(() => selectionRef.current);
+      return;
+    }
     if (!orderForm.id_customer) {
       setOrderFormError('Seleccioná un cliente o registralo con "+ Nuevo Cliente".');
       return;
@@ -385,16 +500,19 @@ const Pedidos = () => {
       return;
     }
     if (orderForm.items.length === 0) {
-      setOrderFormError('Agregá al menos un producto a la orden.');
+      setOrderFormError('Agregá al menos un producto: buscalo, elegí la cantidad y pulsá «Agregar al pedido».');
+      focusLater(() => productSearchRef.current);
       return;
     }
-    if (orderForm.items.some(it => !(it.quantity > 0))) {
-      setOrderFormError('Las cantidades deben ser mayores a cero.');
+    const invalidIndex = orderForm.items.findIndex(it => checkQty(it.quantity).error);
+    if (invalidIndex !== -1) {
+      setOrderFormError('Revisá las cantidades marcadas en los productos agregados.');
+      focusLater(() => document.getElementById(lineQtyId(invalidIndex)));
       return;
     }
     const conservedConflict = Object.entries(orderForm.conserved || {}).find(([idProduct, qty]) => {
       const item = orderForm.items.find(it => it.id_product === Number(idProduct));
-      return !item || item.quantity < qty;
+      return !item || checkQty(item.quantity).cents < Math.round(qty * 100);
     });
     if (conservedConflict) {
       setOrderFormError(`Un producto tiene ${formatQty(conservedConflict[1])} unidades conservadas para esta orden: no se puede quitar ni bajar de esa cantidad. Liberalas primero desde el listado.`);
@@ -925,7 +1043,7 @@ const Pedidos = () => {
                 <h3 className="modal-title">
                   {isEditingOrder ? `Modificar Orden ${orderForm.order_number}` : 'Nueva Orden de Trabajo'}
                 </h3>
-                <button onClick={() => setShowOrderModal(false)} className="close-btn" title="Cerrar">
+                <button type="button" onClick={closeOrderModal} className="close-btn" title="Cerrar">
                   <X size={20} />
                 </button>
               </div>
@@ -991,83 +1109,193 @@ const Pedidos = () => {
                     />
                   </div>
 
-                  <div className="form-label-row">
-                    <h4 className="section-title" style={{ color: '#c4b5fd', marginBottom: 0 }}>Detalle de Productos Solicitados</h4>
-                    <button type="button" onClick={handleAddItemRow} className="action-btn action-btn-reload">
-                      <Plus size={14} /> Agregar Producto
-                    </button>
+                  <h4 className="section-title" style={{ color: '#c4b5fd', marginBottom: 0 }}>Productos del pedido</h4>
+
+                  {/* Selección previa: buscar → elegir → revisar cantidad → agregar */}
+                  <div className="product-picker">
+                    <div className="form-group">
+                      <label htmlFor="product-search">Buscar producto</label>
+                      <div className="product-search">
+                        <Search size={16} color="#94a3b8" aria-hidden="true" />
+                        <input
+                          id="product-search"
+                          ref={productSearchRef}
+                          type="search"
+                          className="form-control"
+                          placeholder="Buscar por nombre..."
+                          autoComplete="off"
+                          value={productSearch}
+                          onChange={(e) => handleProductSearchChange(e.target.value)}
+                          onKeyDown={preventEnterSubmit}
+                          aria-describedby="product-search-hint"
+                          aria-controls="product-results"
+                        />
+                      </div>
+                      <span id="product-search-hint" className="form-hint">
+                        Ninguna opción se elige automáticamente: pulsá «Elegir» en el producto que querés agregar.
+                      </span>
+                    </div>
+
+                    {productsCatalog.length === 0 ? (
+                      <p className="form-hint">No hay productos activos en el catálogo.</p>
+                    ) : productResults.length === 0 ? (
+                      <p className="form-hint" role="status">No hay productos activos que coincidan con «{productSearch.trim()}».</p>
+                    ) : (
+                      <ul id="product-results" className="product-results" aria-label="Resultados de productos">
+                        {productResults.map(p => {
+                          const added = addedProductIds.has(p.id_product);
+                          const chosen = selectedProductId === p.id_product;
+                          const unit = p.unit_of_measurement || 'unid.';
+                          return (
+                            <li key={p.id_product}>
+                              <button
+                                type="button"
+                                className={`product-result${chosen ? ' is-chosen' : ''}${added ? ' is-added' : ''}`}
+                                onClick={() => handleChooseProduct(p)}
+                                aria-pressed={added ? undefined : chosen}
+                                aria-label={added
+                                  ? `${p.name}, ya agregado. Ir a su cantidad en el detalle`
+                                  : `Elegir ${p.name}, ${formatMoney(priceFor(p))} por ${unit}`}
+                              >
+                                <span className="product-result-name">{p.name}</span>
+                                <span className="product-result-unit">{unit}</span>
+                                <span className="product-result-price">{formatMoney(priceFor(p))}</span>
+                                <span className="product-result-action">{added ? 'Ya agregado' : chosen ? 'Elegido' : 'Elegir'}</span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+
+                    {selectedProduct && (
+                      <div
+                        ref={selectionRef}
+                        tabIndex={-1}
+                        role="group"
+                        aria-labelledby="product-selection-title"
+                        className={`product-selection${pendingSelectionWarning ? ' has-warning' : ''}`}
+                      >
+                        {pendingSelectionWarning && (
+                          <span className="field-error" role="alert">
+                            Hay un producto seleccionado sin agregar. Agregalo al pedido o descartá la selección antes de guardar.
+                          </span>
+                        )}
+                        <span id="product-selection-title" className="product-selection-label">Producto seleccionado</span>
+                        <strong className="product-selection-name">{selectedProduct.name}</strong>
+                        <span className="product-selection-price">
+                          Precio aplicado: {formatMoney(draftPrice)} por {selectedProduct.unit_of_measurement || 'unid.'}
+                          {orderForm.frozenPrices?.[selectedProduct.id_product] !== undefined && ' (precio original de esta orden)'}
+                        </span>
+                        <div className="product-selection-row">
+                          <div className="form-group">
+                            <label htmlFor="draft-qty">Cantidad</label>
+                            <div className="qty-with-unit">
+                              <input
+                                id="draft-qty"
+                                ref={draftQtyRef}
+                                type="text"
+                                inputMode="decimal"
+                                autoComplete="off"
+                                className={`form-control${draftQtyCheck.error ? ' input-error' : ''}`}
+                                value={draftQty}
+                                onChange={(e) => setDraftQty(e.target.value)}
+                                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddSelection(); } }}
+                                aria-invalid={Boolean(draftQtyCheck.error)}
+                                aria-describedby={draftQtyCheck.error ? 'draft-qty-error' : undefined}
+                              />
+                              <span>{selectedProduct.unit_of_measurement || 'unid.'}</span>
+                            </div>
+                            {draftQtyCheck.error && <span id="draft-qty-error" className="field-error">{draftQtyCheck.error}</span>}
+                          </div>
+                          <div className="draft-subtotal">
+                            <span className="product-selection-label">Subtotal a agregar</span>
+                            <strong>{draftQtyCheck.error ? '—' : formatMoney(draftSubtotal)}</strong>
+                            <span className="form-hint">Todavía no suma al total del pedido.</span>
+                          </div>
+                        </div>
+                        <div className="product-selection-actions">
+                          <button type="button" onClick={handleDiscardSelection} className="btn-secondary">
+                            <X size={16} /> Descartar selección
+                          </button>
+                          <button type="button" onClick={handleAddSelection} className="btn-primary" disabled={Boolean(draftQtyCheck.error)}>
+                            <Plus size={16} /> Agregar al pedido
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <p className="picker-notice" role="status">{pickerNotice}</p>
                   </div>
 
+                  <h5 className="order-lines-title">Productos agregados</h5>
                   <div className="mini-table-wrap">
-                    <table className="mini-table" style={{ minWidth: '640px' }}>
+                    <table className="mini-table order-lines-table">
                       <thead>
                         <tr>
                           <th>PRODUCTO</th>
-                          <th className="col-right" style={{ width: '100px' }}>CANTIDAD</th>
+                          <th className="col-right" style={{ width: '110px' }}>CANTIDAD</th>
                           <th style={{ width: '80px' }}>UNIDAD</th>
-                          <th className="col-right" style={{ width: '130px' }}>PRECIO UNIT. HISTÓRICO</th>
+                          <th className="col-right" style={{ width: '130px' }}>PRECIO APLICADO</th>
                           <th className="col-right" style={{ width: '130px' }}>SUBTOTAL</th>
-                          <th style={{ width: '60px', textAlign: 'center' }}>ACCIÓN</th>
+                          <th style={{ width: '90px', textAlign: 'center' }}>ACCIÓN</th>
                         </tr>
                       </thead>
                       <tbody>
                         {orderForm.items.length === 0 ? (
                           <tr>
                             <td colSpan="6" className="table-empty" style={{ padding: '20px' }}>
-                              No se han agregado productos. Haga clic en "+ Agregar Producto".
+                              Todavía no agregaste productos. Buscá un producto, elegí la cantidad y agregalo al pedido.
                             </td>
                           </tr>
                         ) : (
                           orderForm.items.map((it, idx) => {
                             const conserved = orderForm.conserved?.[it.id_product];
+                            const inactive = !productsCatalog.some(p => p.id_product === it.id_product);
+                            const qtyError = lineQtyError(it);
+                            const errorId = `${lineQtyId(idx)}-error`;
                             return (
-                              <tr key={idx}>
-                                <td>
-                                  <select
-                                    className="form-control"
-                                    style={{ padding: '6px 10px', fontSize: '13px', width: '100%', minWidth: '200px' }}
-                                    value={it.id_product}
-                                    onChange={(e) => handleProductChange(idx, e.target.value)}
-                                    disabled={Boolean(conserved)}
-                                  >
-                                    {!productsCatalog.some(p => p.id_product === it.id_product) && (
-                                      <option value={it.id_product}>{it.name} (inactivo)</option>
-                                    )}
-                                    {productsCatalog.map(p => (
-                                      <option
-                                        key={p.id_product}
-                                        value={p.id_product}
-                                        disabled={p.id_product !== it.id_product && orderForm.items.some(other => other.id_product === p.id_product)}
-                                      >
-                                        {p.name} ({formatMoney(p.price)})
-                                      </option>
-                                    ))}
-                                  </select>
-                                  {conserved && <span className="form-hint">Conservadas: {formatQty(conserved)} {it.unit_of_measurement}</span>}
+                              <tr key={it.key || `${it.id_product}-${idx}`}>
+                                <td data-label="Producto" className="order-line-product">
+                                  <span className="order-line-name">{it.name}</span>
+                                  {inactive && <span className="stock-tag stock-tag-review">Inactivo</span>}
+                                  {conserved && (
+                                    <span className="form-hint">
+                                      Conservadas: {formatQty(conserved)} {it.unit_of_measurement} — no se puede quitar ni bajar de esa cantidad.
+                                    </span>
+                                  )}
                                 </td>
-                                <td className="col-right">
+                                <td data-label="Cantidad" className="col-right">
                                   <input
-                                    type="number"
-                                    step="0.01"
-                                    min={conserved || '0.01'}
-                                    className="form-control"
-                                    style={{ padding: '6px 10px', textAlign: 'right', fontSize: '13px', width: '100%' }}
+                                    id={lineQtyId(idx)}
+                                    type="text"
+                                    inputMode="decimal"
+                                    autoComplete="off"
+                                    className={`form-control order-line-qty${qtyError ? ' input-error' : ''}`}
                                     value={it.quantity}
                                     onChange={(e) => handleQuantityChange(idx, e.target.value)}
+                                    onKeyDown={preventEnterSubmit}
+                                    aria-label={`Cantidad de ${it.name}`}
+                                    aria-invalid={Boolean(qtyError)}
+                                    aria-describedby={qtyError ? errorId : undefined}
                                   />
+                                  {qtyError && <span id={errorId} className="field-error">{qtyError}</span>}
                                 </td>
-                                <td style={{ color: '#94a3b8' }}>{it.unit_of_measurement}</td>
-                                <td className="col-right" style={{ color: '#ffffff' }}>{formatMoney(it.unit_price)}</td>
-                                <td className="col-right" style={{ fontWeight: 600, color: '#a5b4fc' }}>{formatMoney(it.subtotal)}</td>
-                                <td style={{ textAlign: 'center' }}>
+                                <td data-label="Unidad" style={{ color: '#94a3b8' }}>{it.unit_of_measurement}</td>
+                                <td data-label="Precio aplicado" className="col-right" style={{ color: '#ffffff' }}>{formatMoney(it.unit_price)}</td>
+                                <td data-label="Subtotal" className="col-right" style={{ fontWeight: 600, color: '#a5b4fc' }}>
+                                  {qtyError ? '—' : formatMoney(itemSubtotal(it))}
+                                </td>
+                                <td className="order-line-action">
                                   <button
                                     type="button"
                                     onClick={() => handleRemoveItemRow(idx)}
-                                    className="btn-action-icon btn-action-cancel"
-                                    title={conserved ? 'Tiene unidades conservadas: liberalas antes de quitar el renglón' : 'Quitar producto'}
+                                    className="action-btn order-line-remove"
+                                    aria-label={`Quitar ${it.name}`}
+                                    title={conserved ? 'Tiene unidades conservadas: liberalas antes de quitar el renglón' : `Quitar ${it.name}`}
                                     disabled={Boolean(conserved)}
                                   >
-                                    <Trash2 size={15} />
+                                    <Trash2 size={14} /> Quitar
                                   </button>
                                 </td>
                               </tr>
@@ -1085,7 +1313,7 @@ const Pedidos = () => {
                 </div>
 
                 <div className="modal-footer">
-                  <button type="button" onClick={() => setShowOrderModal(false)} className="btn-secondary">Cancelar</button>
+                  <button type="button" onClick={closeOrderModal} className="btn-secondary">Cancelar</button>
                   <button type="submit" className="btn-primary" disabled={submittingOrder}>
                     <Save size={16} />
                     {submittingOrder ? 'Guardando...' : (isEditingOrder ? 'Guardar Cambios' : 'Guardar Pedido')}
