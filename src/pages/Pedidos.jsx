@@ -140,6 +140,11 @@ const Pedidos = () => {
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [pastDateWarning, setPastDateWarning] = useState('');
 
+  // Búsqueda de cliente: la lista aparece solo al escribir y el cliente se elige explícitamente
+  const [customerSearch, setCustomerSearch] = useState('');
+  const customerSearchRef = useRef(null);
+  const changeCustomerRef = useRef(null);
+
   // Selección previa a incorporar un producto: borrador separado de orderForm.items
   const [productSearch, setProductSearch] = useState('');
   const [selectedProductId, setSelectedProductId] = useState(null);
@@ -256,6 +261,7 @@ const Pedidos = () => {
   // ── Alta / Edición (HU20) ──
   // Ningún borrador de búsqueda o selección pasa de una orden a otra
   const resetProductPicker = () => {
+    setCustomerSearch('');
     setProductSearch('');
     setSelectedProductId(null);
     setDraftQty('1');
@@ -329,6 +335,28 @@ const Pedidos = () => {
       console.error(err);
       showFlash('error', err.response?.data?.error || 'Error al cargar los datos del pedido para edición.');
     }
+  };
+
+  const selectedCustomer = orderForm.id_customer
+    ? customers.find(c => String(c.id_customer) === String(orderForm.id_customer)) || null
+    : null;
+  const customerTerm = normalizeText(customerSearch);
+  const customerResults = customerTerm
+    ? customers.filter(c => normalizeText(`${c.name} ${c.last_name || ''} ${c.phone || ''} ${c.email || ''}`).includes(customerTerm))
+    : [];
+
+  const handleChooseCustomer = (customer) => {
+    setOrderForm(prev => ({ ...prev, id_customer: customer.id_customer }));
+    setCustomerSearch('');
+    setOrderFormError('');
+    focusLater(() => changeCustomerRef.current);
+  };
+
+  // Cambiar de cliente vuelve a la búsqueda: no queda elegido ninguno hasta una nueva elección
+  const handleChangeCustomer = () => {
+    setOrderForm(prev => ({ ...prev, id_customer: '' }));
+    setCustomerSearch('');
+    focusLater(() => customerSearchRef.current);
   };
 
   // Precio que tomaría el producto: el congelado de esta orden si ya lo tenía, si no el vigente
@@ -493,7 +521,8 @@ const Pedidos = () => {
       return;
     }
     if (!orderForm.id_customer) {
-      setOrderFormError('Seleccioná un cliente o registralo con "+ Nuevo Cliente".');
+      setOrderFormError('Buscá y elegí un cliente, o registralo con "+ Nuevo Cliente".');
+      focusLater(() => customerSearchRef.current);
       return;
     }
     if (!orderForm.delivery_date) {
@@ -845,6 +874,7 @@ const Pedidos = () => {
       const newCustomer = res.data.customer;
       setCustomers(prev => [...prev, newCustomer].sort((a, b) => a.name.localeCompare(b.name)));
       setOrderForm(prev => ({ ...prev, id_customer: newCustomer.id_customer }));
+      setCustomerSearch('');
       setShowQuickClientModal(false);
       setQuickClientForm(EMPTY_QUICK_CLIENT);
       setOrderFormError('');
@@ -1059,10 +1089,10 @@ const Pedidos = () => {
                     </AlertMessage>
                   )}
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '14px' }}>
+                  <div className="order-header-grid">
                     <div className="form-group">
                       <div className="form-label-row">
-                        <label>Cliente (*) :</label>
+                        <label htmlFor={selectedCustomer ? undefined : 'customer-search'} id="customer-label">Cliente (*) :</label>
                         <button
                           type="button"
                           onClick={() => { setQuickClientError(''); setShowQuickClientModal(true); }}
@@ -1071,18 +1101,63 @@ const Pedidos = () => {
                           <UserPlus size={14} /> + Nuevo Cliente
                         </button>
                       </div>
-                      <select
-                        className="form-control"
-                        value={orderForm.id_customer}
-                        onChange={(e) => setOrderForm({ ...orderForm, id_customer: e.target.value })}
-                      >
-                        <option value="">-- Seleccione un cliente registrado --</option>
-                        {customers.map(c => (
-                          <option key={c.id_customer} value={c.id_customer}>
-                            {c.name} {c.last_name} ({c.phone || c.email || 'Sin contacto'})
-                          </option>
-                        ))}
-                      </select>
+                      {selectedCustomer ? (
+                        <div className="customer-selected" role="group" aria-labelledby="customer-label">
+                          <div className="customer-selected-info">
+                            <strong className="customer-name">{selectedCustomer.name} {selectedCustomer.last_name}</strong>
+                            <span className="customer-contact">{selectedCustomer.phone || selectedCustomer.email || 'Sin contacto'}</span>
+                          </div>
+                          <button type="button" ref={changeCustomerRef} onClick={handleChangeCustomer} className="action-btn">
+                            Cambiar cliente
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="product-search">
+                            <Search size={16} color="#94a3b8" aria-hidden="true" />
+                            <input
+                              id="customer-search"
+                              ref={customerSearchRef}
+                              type="search"
+                              className="form-control"
+                              placeholder="Buscar por nombre, teléfono o email..."
+                              autoComplete="off"
+                              value={customerSearch}
+                              onChange={(e) => setCustomerSearch(e.target.value)}
+                              onKeyDown={preventEnterSubmit}
+                              aria-describedby="customer-search-hint"
+                              aria-controls={customerResults.length > 0 ? 'customer-results' : undefined}
+                            />
+                          </div>
+                          <span id="customer-search-hint" className="form-hint">
+                            Escribí para ver los clientes sugeridos y pulsá «Elegir».
+                          </span>
+                          {customerTerm && (customerResults.length === 0 ? (
+                            <p className="form-hint" role="status">
+                              No hay clientes que coincidan con «{customerSearch.trim()}». Podés registrarlo con «+ Nuevo Cliente».
+                            </p>
+                          ) : (
+                            <ul id="customer-results" className="product-results" aria-label="Clientes sugeridos">
+                              {customerResults.map(c => (
+                                <li key={c.id_customer}>
+                                  <button
+                                    type="button"
+                                    className="product-result customer-result"
+                                    onClick={() => handleChooseCustomer(c)}
+                                    aria-label={`Elegir ${c.name} ${c.last_name || ''}, ${c.phone || c.email || 'sin contacto'}`}
+                                  >
+                                    <span className="customer-result-info">
+                                      <span className="product-result-name">{c.name} {c.last_name}</span>
+                                      <span className="customer-contact">{c.phone || c.email || 'Sin contacto'}</span>
+                                    </span>
+                                    <span className="product-result-action">Elegir</span>
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          ))}
+                        </>
+                      )}
                     </div>
 
                     <div className="form-group">

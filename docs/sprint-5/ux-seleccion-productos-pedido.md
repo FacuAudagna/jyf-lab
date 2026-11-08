@@ -65,5 +65,16 @@ En escritorio y tablet horizontal, los resultados ocupan una línea (nombre | un
 
 **Limitaciones observadas:**
 
-- Es previo y ajeno a esta orden: el selector de Cliente se ensancha con el nombre largo del cliente demo «Asociación Cooperadora…». Eso produce un scroll horizontal en el modal y oculta la fecha de entrega. No se modificó, porque la orden pide no introducir cambios ajenos a la carga de productos.
+- (Resuelto luego con la búsqueda de clientes, ver abajo.) Era previo y ajeno a esta orden: el selector de Cliente se ensancha con el nombre largo del cliente demo «Asociación Cooperadora…». Eso produce un scroll horizontal en el modal y oculta la fecha de entrega. No se modificó, porque la orden pide no introducir cambios ajenos a la carga de productos.
 - La verificación creó ORD-00091 (Pendiente, Estudio Creativo, Banner 1 + Tarjetas 1, $53.500) en la base demo. No tiene efecto en stock, pero el pedido nuevo del video recibirá el número siguiente.
+
+## Cliente: búsqueda con sugerencias (agregado el 08/11/2026)
+
+A pedido de Facundo, el selector desplegable de Cliente se reemplazó por el mismo patrón de búsqueda:
+
+- «Buscar por nombre, teléfono o email…» sin distinguir mayúsculas ni acentos. La lista de clientes sugeridos aparece solo mientras hay texto. Enter no envía el formulario. Si no hay coincidencias, se sugiere «+ Nuevo Cliente».
+- El cliente se elige con «Elegir». Después se muestra el nombre completo y el contacto, con el botón «Cambiar cliente», que vuelve a la búsqueda sin dejar ningún cliente elegido.
+- En la edición, el cliente de la orden aparece ya elegido. El alta rápida de cliente lo deja elegido como antes. Guardar sin cliente muestra el aviso y lleva el foco a la búsqueda.
+- La fila Cliente/Fecha usa columnas `minmax(0, …)` y pasa a una sola columna hasta 720 px. Esto resuelve la limitación anterior: el nombre largo del cliente demo ya no ensancha el modal ni oculta la fecha.
+
+Verificado en Chrome con la base demo: búsqueda «asociacion», Enter sin envío, elección con Tab + Enter, «Cambiar cliente», guardar sin cliente y edición de ORD-00091. Tablet vertical emulada a 601 px, sin scroll horizontal. No se probó el alta rápida de punta a punta para no crear clientes en la demo.
