@@ -78,3 +78,12 @@ A pedido de Facundo, el selector desplegable de Cliente se reemplazó por el mis
 - La fila Cliente/Fecha usa columnas `minmax(0, …)` y pasa a una sola columna hasta 720 px. Esto resuelve la limitación anterior: el nombre largo del cliente demo ya no ensancha el modal ni oculta la fecha.
 
 Verificado en Chrome con la base demo: búsqueda «asociacion», Enter sin envío, elección con Tab + Enter, «Cambiar cliente», guardar sin cliente y edición de ORD-00091. Tablet vertical emulada a 601 px, sin scroll horizontal. No se probó el alta rápida de punta a punta para no crear clientes en la demo.
+
+## Formato de fechas DD/MM/AAAA (agregado el 08/11/2026)
+
+- `src/components/DateInput.jsx` reemplaza los `input type="date"` en alta/edición de pedidos, filtros de Pedidos e Informes. El campo de texto usa siempre DD/MM/AAAA, sin depender del idioma del navegador. Las barras se agregan solas al escribir; se aceptan `D/M/AAAA` y fechas ISO pegadas. «Abrir calendario» usa el selector nativo. Hacia afuera sigue emitiendo ISO (`YYYY-MM-DD`, o vacío si la fecha está incompleta), así que las validaciones y la API no cambian. Las fechas inexistentes («La fecha no existe.») y las incompletas al salir del campo se marcan junto al campo.
+- La línea de tiempo de estados muestra `DD/MM/AAAA` y `HH:MM hs` en dos líneas; antes no tenía año.
+- El comprobante PDF del pedido usaba `toLocaleDateString('es-AR')` (`8/11/2026`). Ahora muestra `08/11/2026`: la emisión en el horario del taller y la entrega a partir del DATE. **Requiere reiniciar el backend** para tomar efecto.
+- Los listados, las fichas y los informes con sus PDF ya usaban DD/MM/AAAA.
+
+Verificación: lint y build sin errores; `npm test` del servidor 50/50 sobre `jyf_lab_test`. En Chrome: fecha sugerida 11/11/2026, escritura con barras automáticas, 31/02/2027 rechazada, aviso de fecha pasada, filtros de Informes y «Limpiar filtros». El selector nativo no aparece en las capturas: se comprobó el pasaje selector → texto simulando su evento de cambio.

@@ -13,6 +13,7 @@ import StatusBadge from '../components/StatusBadge';
 import Pagination from '../components/Pagination';
 import OrderDetailModal from '../components/OrderDetailModal';
 import StockDistribution from '../components/StockDistribution';
+import DateInput from '../components/DateInput';
 import { validateDistribution } from '../utils/distribution';
 import usePagination from '../hooks/usePagination';
 import useFlash from '../hooks/useFlash';
@@ -940,11 +941,11 @@ const Pedidos = () => {
             </div>
             <div className="filter-input-wrap">
               <label htmlFor="orders-from">Desde:</label>
-              <input id="orders-from" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+              <DateInput id="orders-from" className="date-input-bare" label="Desde" value={fromDate} onChange={setFromDate} />
             </div>
             <div className="filter-input-wrap">
               <label htmlFor="orders-to">Hasta:</label>
-              <input id="orders-to" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
+              <DateInput id="orders-to" className="date-input-bare" label="Hasta" value={toDate} onChange={setToDate} />
             </div>
             {hasFilters && (
               <button onClick={handleResetFilters} className="action-btn" style={{ padding: '8px 12px' }} title="Limpiar filtros">
@@ -1161,12 +1162,12 @@ const Pedidos = () => {
                     </div>
 
                     <div className="form-group">
-                      <label>Fecha Estimada de Entrega (*) :</label>
-                      <input
-                        type="date"
-                        className="form-control"
+                      <label htmlFor="order-delivery-date">Fecha Estimada de Entrega (*) :</label>
+                      <DateInput
+                        id="order-delivery-date"
+                        label="Fecha Estimada de Entrega"
                         value={orderForm.delivery_date}
-                        onChange={(e) => setOrderForm({ ...orderForm, delivery_date: e.target.value })}
+                        onChange={(iso) => setOrderForm(prev => ({ ...prev, delivery_date: iso }))}
                       />
                       {isPastDeliveryDate && (
                         <span className="form-hint" style={{ color: '#fbbf24' }}>La fecha es anterior a hoy.</span>

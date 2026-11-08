@@ -386,8 +386,13 @@ router.get('/:id/pdf', verifyToken, async (req, res) => {
     doc.text(`Cliente: ${clientFull}`, 55, startY + 30);
     doc.text(`Teléfono: ${order.customer_phone || 'No registrado'}`, 340, startY + 30);
 
-    const fechaEmision = order.creation_date ? new Date(order.creation_date).toLocaleDateString('es-AR') : '-';
-    const fechaEntrega = order.delivery_date ? new Date(order.delivery_date).toLocaleDateString('es-AR') : '-';
+    // DD/MM/AAAA en el horario del taller; la entrega es DATE y pg la entrega como medianoche local
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const fechaEmision = order.creation_date
+      ? new Intl.DateTimeFormat('es-AR', { timeZone: pool.TIMEZONE, day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date(order.creation_date))
+      : '-';
+    const entrega = order.delivery_date ? new Date(order.delivery_date) : null;
+    const fechaEntrega = entrega ? `${pad2(entrega.getDate())}/${pad2(entrega.getMonth() + 1)}/${entrega.getFullYear()}` : '-';
 
     doc.text(`Fecha Emisión: ${fechaEmision}`, 55, startY + 48);
     doc.text(`Fecha Entrega: ${fechaEntrega}`, 340, startY + 48);

@@ -21,7 +21,8 @@ export const formatDateTime = (value) => {
 
 export const formatStepDate = (value) => {
   const d = new Date(value);
-  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${formatTime(d)}`;
+  // Fecha y hora en dos líneas para la línea de tiempo de estados (DD/MM/AAAA y HH:MM hs)
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}\n${formatTime(d)}`;
 };
 
 // YYYY-MM-DD en hora local, para inputs type="date"

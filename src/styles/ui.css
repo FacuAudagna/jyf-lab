@@ -1114,3 +1114,65 @@ select.distribution-input {
 
   .close-btn { padding: 8px; }
 }
+
+/* ─── Campo de fecha DD/MM/AAAA (components/DateInput) ─── */
+.date-input {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.date-input-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.date-input-row > input[type='text'] {
+  flex: 1;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.date-input-row > .date-input-bare { width: 96px; flex: 0 0 auto; }
+
+.date-input-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.06);
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.date-input-btn:hover { background: rgba(255, 255, 255, 0.12); color: #ffffff; }
+
+.date-input-btn:focus-visible { outline: 2px solid var(--jyf-pink-bright); outline-offset: 2px; }
+
+/* Selector nativo invisible: solo aporta el calendario emergente */
+.date-input-row > .date-input-native {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  min-width: 0;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.filter-input-wrap .date-input-btn { width: 28px; height: 28px; }
+
+@media (pointer: coarse) {
+  .date-input-btn { width: 44px; height: 44px; }
+  .filter-input-wrap .date-input-btn { width: 40px; height: 40px; }
+}

@@ -7,6 +7,7 @@ import AlertMessage from '../components/AlertMessage';
 import StatusBadge from '../components/StatusBadge';
 import Pagination from '../components/Pagination';
 import OrderDetailModal from '../components/OrderDetailModal';
+import DateInput from '../components/DateInput';
 import useReport from '../hooks/useReport';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -56,12 +57,12 @@ const Field = ({ id, label, children, error }) => (
 const PeriodFields = ({ prefix, rep }) => (
   <>
     <Field id={`${prefix}-from`} label="Desde *" error={rep.fieldError?.field === 'from' ? rep.fieldError.message : null}>
-      <input id={`${prefix}-from`} type="date" className={`form-control ${rep.fieldError?.field === 'from' ? 'input-error' : ''}`}
-        value={rep.draft.from} onChange={(e) => rep.updateDraft('from', e.target.value)} />
+      <DateInput id={`${prefix}-from`} label="Desde" invalid={rep.fieldError?.field === 'from'}
+        value={rep.draft.from} onChange={(iso) => rep.updateDraft('from', iso)} />
     </Field>
     <Field id={`${prefix}-to`} label="Hasta *" error={rep.fieldError?.field === 'to' ? rep.fieldError.message : null}>
-      <input id={`${prefix}-to`} type="date" className={`form-control ${rep.fieldError?.field === 'to' ? 'input-error' : ''}`}
-        value={rep.draft.to} onChange={(e) => rep.updateDraft('to', e.target.value)} />
+      <DateInput id={`${prefix}-to`} label="Hasta" invalid={rep.fieldError?.field === 'to'}
+        value={rep.draft.to} onChange={(iso) => rep.updateDraft('to', iso)} />
     </Field>
   </>
 );
