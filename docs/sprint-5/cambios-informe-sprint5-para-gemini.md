@@ -1,5 +1,7 @@
 # Instrucciones para Gemini en Google Docs - Correcciones y Sprint 5
 
+**Actualización de planificación del 05/11/2026:** el alcance ya está autorizado para implementar. Se confirmó corregir primero el stock y después HU25 a HU30; mantener el avance con faltantes pero impedir la entrega hasta resolverlos por pedido; y confirmar qué trabajo previo se conserva al reactivar. Las funciones siguen pendientes hasta su programación y verificación. Al editar la planificación, describir estas decisiones como reglas a implementar y conservar como limitaciones los comportamientos actuales que este archivo identifica. La orden técnica vigente está en `prompt-claude-implementacion-sprint5.md`; no insertar esta nota de control ni su nombre de archivo en el informe académico.
+
 **Uso para Facundo:** proporcioná este archivo completo a Gemini como contexto y usá el mensaje inicial siguiente. Es una versión autónoma para editar el informe abierto en Google Docs: contiene las correcciones de la profesora y el contenido del Sprint 5. No necesita acceso al repositorio ni a la otra guía técnica.
 
 **Mensaje inicial para Gemini:**

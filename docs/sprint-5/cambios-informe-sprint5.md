@@ -2,6 +2,8 @@
 
 **Versión preparada para Gemini en Google Docs:** [cambios-informe-sprint5-para-gemini.md](./cambios-informe-sprint5-para-gemini.md). Esa versión contiene instrucciones de edición, referencias de formato dentro del documento y los textos completos que deben incorporarse. Esta guía conserva el análisis técnico y la trazabilidad de las decisiones.
 
+**Orden de implementación cerrada el 05/11/2026:** [prompt-claude-implementacion-sprint5.md](./prompt-claude-implementacion-sprint5.md). Facundo confirmó corregir primero el stock y después HU25 a HU30, permitir avanzar con faltantes pero bloquear la entrega hasta resolverlos por pedido, y confirmar por renglón qué trabajo se conserva al reactivar. La orden fija los criterios técnicos para implementar y verificar todo el alcance. Estas decisiones no significan que el código ya esté modificado.
+
 **Proyecto:** JYF Lab · **Integrante:** Facundo Audagna · **Materia:** Práctica Profesionalizante III.
 
 **Fecha de revisión:** 04/11/2026.
@@ -10,13 +12,30 @@
 
 **Objetivo de esta guía:** indicar qué corregir o agregar, dónde hacerlo y cómo redactarlo en el documento original del informe. Incluye una propuesta completa de documentación del Sprint 5, lista para revisar y trasladar a Google Docs.
 
-**Estado general:** propuesta de planificación. Las HU25 a HU30, sus permisos, alcance y estimaciones todavía deben validarse con Facundo. Su inclusión en esta guía no significa que estén aprobadas, programadas ni probadas.
+**Estado general:** planificación disponible para implementar. El alcance de HU25 a HU30 y el orden de trabajo quedaron confirmados el 05/11/2026; la orden para Claude establece los criterios de ejecución. Las estimaciones siguen siendo orientativas y no incluyen la corrección del stock. Ninguna función se considera programada o probada por el solo hecho de estar documentada.
 
 **Forma de trabajo acordada:** Codex analiza, documenta y prepara las instrucciones; Claude realizará la programación cuando se indique. Esta etapa es documental: no se inicia trabajo de Claude ni se modifica el sistema o el PDF.
 
 **Actualización por devolución de la profesora:** antes de cerrar la documentación del Sprint 5, resolver la coherencia de HU24, la distinción entre insumos y productos, el significado del stock negativo y las condiciones de reintegro. La matriz de la sección 3.10 vincula cada observación con sus cambios. La aclaración de Facundo es que los productos generalmente pueden reutilizarse al cancelar, **pero depende del producto**; por lo tanto, no corresponde justificar un reintegro total para todos los casos.
 
-**Estados para seguir las modificaciones:** `Pendiente en el informe` · `Propuesta para validar` · `Pendiente de implementación` · `Aplicado en el informe` · `Ya incorporado` · `Fuera de alcance`.
+**Estados para seguir las modificaciones:** `Pendiente en el informe` · `Propuesta para validar` · `Pendiente de implementación` · `Implementado y verificado` · `Aplicado en el informe` · `Ya incorporado` · `Fuera de alcance`.
+
+### Estado de implementación al 05/11/2026 (posterior a la redacción de esta guía)
+
+Claude programó y verificó la corrección de stock y HU25 a HU30. Detalle técnico: [implementacion-stock-y-sprint5.md](./implementacion-stock-y-sprint5.md); pruebas y revisiones: [verificacion-stock-y-sprint5.md](./verificacion-stock-y-sprint5.md); guion: [guion-demo-stock-y-sprint5.md](./guion-demo-stock-y-sprint5.md). Este cambio afecta al **código**; el informe académico y su PDF siguen sin editar (estado `Pendiente en el informe`). Al trasladarlo, conservar la cronología: Sprint 3 y Sprint 4 describen lo que se entregó entonces y la corrección se presenta como respuesta a la devolución.
+
+| Tema | Estado en el código | Qué cambia en los textos propuestos de esta guía |
+| :--- | :--- | :--- |
+| Reintegro según recuperabilidad (3.14) | `Implementado y verificado` | Ya no presentarlo como «pendiente de implementación». Al cancelar o retroceder desde producción el usuario distribuye por renglón las unidades respaldadas en **devueltas al stock**, **conservadas para la orden** y **no utilizables**; solo las devueltas aumentan el saldo. El faltante se libera aparte y no se presenta como unidad física devuelta. El mockup de cancelación de HU24 debe reemplazarse por esta pantalla. |
+| Reactivación y trabajo conservado (3.14, HU22) | `Implementado y verificado` | Al reactivar se confirma por renglón cuántas conservadas siguen útiles; esas no se vuelven a descontar y solo se afecta el resto. |
+| Saldo negativo y regularización (3.12, HU23) | `Implementado y verificado` | «Avanzar igual» registra el faltante **de esa orden**; la orden puede completarse pero **no entregarse** hasta que una carga real o un conteo de unidades libres lo respalde. Ya existe ese bloqueo: reemplazar las frases que afirman que el sistema no administra un bloqueo de entrega. El saldo se define como saldo disponible neto. |
+| Conteo físico frente a reservas (3.12) | `Implementado y verificado` | El ajuste cuenta **unidades libres** (sin las afectadas o conservadas); el saldo resultante es libres menos faltantes pendientes. |
+| Retrocesos desde Entregado | `Implementado y verificado` (corregido tras la revisión de Codex, C1) | Devolver o conservar unidades entregadas exige confirmar que regresaron al taller, también si antes la orden retrocedió de Entregado a Completado o En Producción. Darlas por no utilizables no lo exige. |
+| Órdenes anteriores a la corrección | `Implementado y verificado` | Se migraron sin borrar datos; las que no tenían evidencia quedaron en «conciliación pendiente», que resuelve el administrador. En la base de trabajo quedan ORD-00098, ORD-00101 y ORD-00102 por conciliar con verificación física. |
+| Evidencia de 3.15 | `Implementado y verificado` (pruebas automatizadas) | Los casos de la tabla de 3.15 se ejecutaron como pruebas contra PostgreSQL con los resultados exigidos; pueden rotularse como verificados. Para el informe, capturar la evidencia visual siguiendo el guion de demostración. |
+| HU25 a HU29 | `Implementado y verificado` | Sus estados en la sección 7 pasan de «Planificadas» a implementadas. HU29 incorpora además los tipos «Liberación de compromiso» y «Cobertura de faltante», y distingue movimientos anteriores a la corrección. |
+| HU30 | `Implementado y verificado` | PDF de las cinco vistas con filtros, emisor, resumen, encabezados repetidos y numeración, revisado visualmente. |
+| Estimaciones (sección 9) | Sin cambios | Las 32 h siguen siendo la estimación inicial de Listados e Informes; no se registraron horas reales. La corrección de stock no estaba incluida en ellas. |
 
 ---
 
@@ -193,7 +212,7 @@ La sección extensa «Registro de Mejoras Implementadas» propuesta en el punto 
 
 ### 3.10. Devolución de la profesora: prioridad y seguimiento
 
-**Estado:** Pendiente en el informe; el reintegro según recuperabilidad también queda pendiente de implementación.
+**Estado:** Pendiente en el informe. El reintegro según recuperabilidad está `Implementado y verificado` (05/11/2026); ver el estado de implementación al inicio de esta guía.
 
 La profesora reconoce la organización de la entrega, la pertinencia transaccional de Pedidos y los flujos mostrados en la demo. Las correcciones se concentran en las reglas de negocio y sus efectos sobre el stock. No hace falta rehacer la planificación anterior ni grabar otro video por duración a partir de esta devolución; sí preparar evidencia de los efectos de las reglas corregidas.
 
@@ -318,7 +337,7 @@ La regla técnica actual considera que una orden tiene sus cantidades descontada
 
 ### 3.14. Reintegro según recuperabilidad: regla del taller y brecha del sistema
 
-**Estado:** Pendiente en el informe y pendiente de implementación.
+**Estado:** Pendiente en el informe. En el código: `Implementado y verificado` el 05/11/2026. Los textos de esta sección que describen la brecha corresponden a la versión anterior del sistema; al trasladarlos, usar la regla implementada descripta al inicio de esta guía.
 
 **Aclaración de Facundo:** al cancelar, los productos generalmente pueden utilizarse para otro cliente, pero depende del producto. Esto permite justificar un reintegro cuando quedan unidades reutilizables; no permite asumir recuperación total por el solo hecho de cancelar o retroceder una orden.
 
@@ -357,7 +376,7 @@ La regla técnica actual considera que una orden tiene sus cantidades descontada
 
 ### 3.15. Evidencia pendiente para demostrar los efectos sobre stock
 
-**Estado:** Casos previstos; no ejecutados en esta revisión.
+**Estado:** Casos ejecutados como pruebas automatizadas el 05/11/2026 (`server/tests/stock.test.js`, todos superados). Falta capturar la evidencia visual para el informe.
 
 **Dónde incorporar la evidencia cuando exista:** después de «Reglas de negocio y alcance del stock» y antes del video, con el título «Verificación de movimientos de stock». Mientras no se ejecuten, mantener la tabla siguiente como plan de verificación; no rotularla como pruebas superadas.
 
@@ -496,7 +515,7 @@ No agregar una retrospectiva final, pruebas ejecutadas o video del Sprint 5 ante
 
 ## 7. Historias de Usuario de Listados e Informes
 
-**Estado de todas las historias:** Propuesta para validar.
+**Estado de todas las historias:** `Implementado y verificado` en el código el 05/11/2026 (ver [verificacion-stock-y-sprint5.md](./verificacion-stock-y-sprint5.md)); pendientes de incorporar al informe. Los mockups de esta sección siguen siendo prototipos de planificación: para evidencia, usar capturas de la aplicación.
 
 **Dónde:** después de la tabla del Sprint Backlog. Reiniciar la lista numerada en «1. HU25»; no continuar la lista del Sprint 4.
 
@@ -931,7 +950,7 @@ Según la consigna, página 6 del PDF / impresa como pág. 7:
 
 ## 11. Referencia para la futura programación de Claude
 
-**Estado:** Fuera de la ejecución actual. Esta sección registra una orientación técnica; no es una orden de comenzar a programar.
+**Estado:** Ejecutado. Las rutas propuestas existen desde el 05/11/2026 con los nombres indicados; la tabla siguiente se conserva como antecedente de la planificación.
 
 **Prioridad incorporada por la devolución:** preparar primero una orden específica para la corrección de recuperabilidad de 3.14, con sus reglas de cancelación, retroceso, reactivación y faltantes, y estimarla por separado. Esa corrección puede requerir cambios de datos, API e interfaz distintos de las consultas de informes. La indicación de no agregar tablas o escrituras por defecto en la tabla siguiente se limita al módulo de Listados e Informes; no restringe el diseño que resulte necesario para corregir el inventario.
 
@@ -958,4 +977,4 @@ Una vez validado el alcance, Codex preparará las instrucciones de implementaci�
 
 Estas rutas **no existen actualmente** y son nombres propuestos. No declararlas como endpoints implementados en el informe de planificación.
 
-**Decisiones pendientes de validación:** las cinco vistas elegidas, la reserva de HU27/HU28 al administrador, PDF como formato único inicial, las reglas de período/estados actuales y el alcance de 32 h frente a la capacidad real. La consigna fija los entregables; estas elecciones concretan una propuesta para JYF Lab y pueden ajustarse antes de programar.
+**Cierre de decisiones para implementación (05/11/2026):** comenzar por la corrección del stock y continuar con las cinco vistas y sus PDF. Mantener «Avanzar igual», bloquear Entregado por faltantes de esa orden y confirmar por renglón qué trabajo se conserva al reactivar. La orden para Claude adopta HU27/HU28 solo para administrador, PDF como formato inicial y las reglas de período/estados actuales descriptas aquí. Las 32 h siguen siendo una estimación de Listados e Informes; el trabajo de inventario debe registrarse por separado. Los estados de implementación y las verificaciones académicas se actualizan después de realizar el trabajo, no al cerrar estas decisiones.
