@@ -40,7 +40,9 @@ router.get('/options', verifyToken, async (req, res) => {
   try {
     const [customers, products, users] = await Promise.all([
       pool.query(`
-        SELECT id_customer AS id, COALESCE(NULLIF(TRIM(CONCAT_WS(' ', name, last_name)), ''), 'Cliente sin nombre') AS name
+        SELECT id_customer AS id,
+               COALESCE(NULLIF(TRIM(CONCAT_WS(' ', name, last_name)), ''), 'Cliente sin nombre') AS name,
+               is_active
         FROM customers ORDER BY name ASC, id_customer ASC
       `),
       pool.query(`

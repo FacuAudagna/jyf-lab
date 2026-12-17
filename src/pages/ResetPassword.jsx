@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import axios from 'axios';
+import { validatePassword } from '../utils/password';
 import './Login.css';
 
 const ResetPassword = () => {
@@ -27,9 +28,9 @@ const ResetPassword = () => {
       return;
     }
 
-    const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/;
-    if (!passwordRegex.test(password)) {
-      setError('La contraseña debe tener al menos 8 caracteres, incluyendo mayúsculas, minúsculas y números.');
+    const passwordErr = validatePassword(password);
+    if (passwordErr) {
+      setError(passwordErr);
       return;
     }
 

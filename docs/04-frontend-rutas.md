@@ -18,13 +18,15 @@ En `App.jsx`, toda la aplicación está envuelta en tres capas principales:
    - `/verify-email`: Verificación de correo electrónico.
    - `/reset-password`: Restablecimiento de contraseña por token.
  - **Rutas Protegidas** (envueltas en `<ProtectedRoute>`):
-   - `/dashboard`: Resumen del taller con datos reales (`GET /api/dashboard/summary`): pedidos activos, atrasados, próximos a entregar, listos para entregar y stock crítico.
-   - `/pedidos`: Módulo transaccional de órdenes de trabajo (Sprint 4: HU19 a HU24).
+   - `/dashboard`: Resumen del taller con datos reales (`GET /api/dashboard/summary`): pedidos activos, atrasados, próximos a entregar, listos para entregar (excluyendo completados bloqueados), sección separada de completados con entrega bloqueada y stock crítico.
+   - `/clientes`: Gestión completa de clientes (HU12 y HT-01): buscador, filtro de vigencia, listado paginado, alta (Admin y Operador), edición y baja lógica/reactivación (solo Admin), preferencias declaradas (conservando claves existentes y productos inactivos históricos) e historial de compras entregadas con acceso directo a HU25 filtrado por cliente.
+   - `/pedidos`: Módulo transaccional de órdenes de trabajo (Sprint 4: HU19 a HU24) con registro explícito de consumo de insumos en producción por el administrador (HU15 B1) y recordatorio no bloqueante previo a Completado.
    - `/productos`: Catálogo comercial de productos terminados. Todos lo consultan; alta, edición, stock y baja solo para Admin.
-   - `/insumos`: Gestión de inventario de materias primas (Sprint 2: HU05 a HU11).
+   - `/insumos`: Gestión de inventario de materias primas (Sprint 2: HU05 a HU11), incluyendo unidad `m2` (`Metros cuadrados (m²)`). Todos consultan; alta, edición y baja/reactivación solo para Admin.
+   - `/informes`: Listados e informes del Sprint 5 (HU25 a HU30). Admin y Operador; las vistas de presupuestos y productos solicitados solo se muestran al Admin. La vista activa se indica con `?vista=` (`seguimiento`, `stock-critico`, `presupuestos`, `productos-solicitados`, `movimientos`) y `seguimiento` admite `?customer=<id>` desde Clientes. Previene combinaciones incompatibles entre Estado y Situación en HU25 y alinea bloqueos de entrega con el Dashboard y el PDF.
+   - `/perfil`: Mi Perfil (HU17 A, ambos roles): consulta de datos de solo lectura (`email`, `role`, `is_active`, `created_at`), edición de `username` y cambio de contraseña.
    - `/usuarios`: Administración de usuarios y asignación de roles (solo Admin).
-   - `/informes`: Listados e informes del Sprint 5 (HU25 a HU30). Admin y Operador; las vistas de presupuestos y productos solicitados solo se muestran al Admin. La vista activa se indica con `?vista=` (`seguimiento`, `stock-critico`, `presupuestos`, `productos-solicitados`, `movimientos`).
-   - `/clientes` y `/disenos`: Vistas reservadas para próximos sprints.
+   - `/disenos`: Vista reservada para próxima etapa (HU14).
  - **Ruta Catch-all**: `<Route path="*" element={<Navigate to="/dashboard" replace />} />`. Redirige cualquier URL no reconocida.
 
 ## Piezas compartidas de interfaz
@@ -32,10 +34,9 @@ En `App.jsx`, toda la aplicación está envuelta en tres capas principales:
 Todas las pantallas usan la misma base visual y de comportamiento:
 
 - `src/styles/ui.css`: estilos globales (botones, tablas, filtros, paginación, etiquetas, mensajes, modales, formularios). Se importa una sola vez en `main.jsx`.
-- `src/components/`: `AlertMessage` (mensajes de éxito/advertencia/error/información), `ConfirmModal` (confirmaciones en lugar de `window.confirm`), `Pagination`, `StatusBadge`, `OrderDetailModal` (ficha técnica de solo lectura, usada en Pedidos e Informes) y `StockDistribution` (cantidades por renglón con errores junto al campo).
-- `src/hooks/`: `usePagination` (paginado en memoria), `useFlash` (mensajes temporales de la página) y `useReport` (filtros en edición vs. aplicados, paginación de servidor y descarga PDF de Informes).
-- `src/utils/stockLabels.js` y `distribution.js`: nombres de movimientos/tratamientos de inventario y validación de distribuciones.
-- `src/utils/`: `format.js` (moneda, cantidades y fechas en formato argentino) y `orderStatus.js` (nombres, colores y secuencia de estados de pedidos).
+- `src/components/`: `AlertMessage` (mensajes de éxito/advertencia/error/información), `ConfirmModal` (confirmaciones en lugar de `window.confirm`), `Pagination`, `StatusBadge`, `OrderDetailModal` (ficha técnica de solo lectura con consumos internos de insumos ocultando costos al operador, usada en Pedidos, Clientes e Informes), `OrderSuppliesModal` (registro explícito de insumos consumidos en producción, solo Admin), `CustomerFormModal` (formulario de cliente compartido entre Clientes y Alta Rápida en Pedidos) y `StockDistribution` (cantidades por renglón con errores junto al campo).
+- `src/hooks/`: `usePagination` (paginado en memoria), `useFlash` (mensajes temporales de la página) y `useReport` (filtros en edición vs. aplicados, overrides iniciales por URL, paginación de servidor y descarga PDF de Informes).
+- `src/utils/`: `format.js` (moneda, cantidades y fechas en formato argentino), `orderStatus.js` (nombres, colores y secuencia de estados de pedidos), `password.js` (política compartida de contraseñas), `stockLabels.js` y `distribution.js` (nombres de movimientos/tratamientos de inventario y validación de distribuciones).
 
 ### Diseño responsive (tablet Galaxy Tab A11)
 

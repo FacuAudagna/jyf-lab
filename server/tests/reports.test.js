@@ -9,7 +9,8 @@ let operator;
 let today;
 const q = (sql, params) => h.pool.query(sql, params);
 
-// Inserta una orden con renglones [{ product, qty, price }] y fecha de registro explícita
+// Inserta una orden con renglones [{ product, qty, price }] y fecha de registro explícita.
+// Para órdenes en producción/completado/entregado registra también su afectación respaldada.
 const insertOrder = async ({ number, customer, status, created, delivery, lines, history = 1 }) => {
   const total = lines.reduce((acc, l) => acc + l.qty * l.price, 0);
   const res = await q(`
@@ -17,9 +18,16 @@ const insertOrder = async ({ number, customer, status, created, delivery, lines,
     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id_order
   `, [number, customer, created, delivery, status, total.toFixed(2)]);
   const id = res.rows[0].id_order;
+  const inProduction = ['en_produccion', 'completado', 'entregado'].includes(status);
   for (const l of lines) {
-    await q('INSERT INTO order_products (id_order, id_product, quantity, unit_price_applied, subtotal) VALUES ($1, $2, $3, $4, $5)',
+    const op = await q('INSERT INTO order_products (id_order, id_product, quantity, unit_price_applied, subtotal) VALUES ($1, $2, $3, $4, $5) RETURNING id_order_product',
       [id, l.product, l.qty, l.price, (l.qty * l.price).toFixed(2)]);
+    if (inProduction) {
+      await q(`
+        INSERT INTO order_stock_lines (id_order_product, id_order, id_product, demand_qty, backed_qty, pending_qty, delivered_qty)
+        VALUES ($1, $2, $3, $4, $4, 0, $5)
+      `, [op.rows[0].id_order_product, id, l.product, l.qty, status === 'entregado' ? l.qty : 0]);
+    }
   }
   for (let i = 0; i < history; i += 1) {
     await q('INSERT INTO order_status_history (id_order, previous_status, new_status, notes) VALUES ($1, NULL, $2, $3)', [id, status, `h${i}`]);
@@ -121,7 +129,7 @@ describe('HU25 - Seguimiento de pedidos', () => {
     assert.equal(res.status, 200);
     const b = res.body;
     assert.deepEqual(b.rows.map(r => r.order_number), ['ORD-90005', 'ORD-90001', 'ORD-90002', 'ORD-90003', 'ORD-90004']);
-    assert.deepEqual(b.summary, { total: 5, overdue: 1, due_today: 1, ready: 1 });
+    assert.deepEqual(b.summary, { total: 5, overdue: 1, due_today: 1, ready: 1, blocked_ready: 0 });
     const ready = b.rows.find(r => r.order_number === 'ORD-90002');
     assert.equal(ready.is_overdue, false);
     assert.equal(ready.is_pickup_overdue, true);

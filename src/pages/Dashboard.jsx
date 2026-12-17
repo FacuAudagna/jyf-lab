@@ -11,23 +11,37 @@ import { STATUS_FLOW, STATUS_COLORS, statusLabel } from '../utils/orderStatus';
 
 const customerName = (o) => `${o.customer_name || ''} ${o.customer_last_name || ''}`.trim() || 'Sin cliente';
 
-const deliveryText = (value, status) => {
+const deliveryText = (value, status, blocked = false) => {
   const days = daysFromToday(value);
   const dayWord = days === -1 ? 'día' : 'días';
-  // Un trabajo completado ya está hecho: lo que vence es el retiro, no la producción
-  if (days < 0 && status === 'completado') return { text: `Entrega vencida hace ${-days} ${dayWord}`, className: 'pill-warning' };
+  // Un trabajo completado habilitado ya está listo: lo que vence es el retiro, no la producción
+  if (days < 0 && status === 'completado' && !blocked) return { text: `Entrega vencida hace ${-days} ${dayWord}`, className: 'pill-warning' };
+  if (days < 0 && status === 'completado' && blocked) return { text: `Fecha pasada hace ${-days} ${dayWord}`, className: 'pill-danger' };
   if (days < 0) return { text: `Atrasado ${-days} ${dayWord}`, className: 'pill-danger' };
   if (days === 0) return { text: 'Vence hoy', className: 'pill-warning' };
   if (days === 1) return { text: 'Vence mañana', className: 'pill-warning' };
   return { text: `En ${days} días`, className: 'pill-info' };
 };
 
-const OrdersPanel = ({ title, orders, emptyText }) => (
+const blockerReasons = (o) => {
+  const reasons = [];
+  if (o.has_stock_shortage) reasons.push('Faltante de stock');
+  if (o.stock_review_required) reasons.push('Conciliación pendiente');
+  if (o.has_unregistered_stock && !o.stock_review_required) reasons.push('Sin afectación registrada');
+  return reasons;
+};
+
+const OrdersPanel = ({ title, orders, emptyText, warningNotice = '' }) => (
   <div className="table-card dashboard-panel">
     <div className="dashboard-panel-header">
       <h3>{title}</h3>
       <span className="pill pill-inactive">{orders.length}</span>
     </div>
+    {warningNotice && (
+      <div style={{ padding: '0 16px 12px' }}>
+        <AlertMessage type="warning">{warningNotice}</AlertMessage>
+      </div>
+    )}
     {orders.length === 0 ? (
       <p className="dashboard-empty">{emptyText}</p>
     ) : (
@@ -42,7 +56,9 @@ const OrdersPanel = ({ title, orders, emptyText }) => (
         </thead>
         <tbody>
           {orders.slice(0, 6).map((o) => {
-            const delivery = deliveryText(o.delivery_date, o.status);
+            const reasons = blockerReasons(o);
+            const blocked = Boolean(o.is_delivery_blocked || (o.status === 'completado' && reasons.length > 0));
+            const delivery = deliveryText(o.delivery_date, o.status, blocked);
             return (
               <tr key={o.id_order}>
                 <td className="cell-title nowrap">{o.order_number}</td>
@@ -54,7 +70,18 @@ const OrdersPanel = ({ title, orders, emptyText }) => (
                   {formatDate(o.delivery_date)}
                   <div><span className={`pill ${delivery.className}`} style={{ marginTop: '4px' }}>{delivery.text}</span></div>
                 </td>
-                <td><StatusBadge status={o.status} /></td>
+                <td>
+                  <StatusBadge status={o.status} />
+                  {reasons.length > 0 && (
+                    <div className="stock-tags" style={{ marginTop: '6px' }}>
+                      {reasons.map((r) => (
+                        <span key={r} className={`stock-tag ${r === 'Faltante de stock' ? 'stock-tag-short' : 'stock-tag-review'}`}>
+                          {r}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </td>
               </tr>
             );
           })}
@@ -87,11 +114,22 @@ const Dashboard = () => {
     : [];
   const maxStatus = summary ? Math.max(1, ...STATUS_FLOW.map(s => summary.orders_by_status[s] || 0)) : 1;
 
+  const blockedReadyOrders = summary?.blocked_ready_orders || [];
+
   const cards = summary ? [
     { label: 'Pedidos activos', value: summary.active_orders, icon: ClipboardList, color: '#a5b4fc', bg: 'rgba(99,102,241,0.15)', hint: 'Pendientes a completados' },
     { label: 'Pedidos atrasados', value: summary.overdue_orders.length, icon: AlarmClock, color: '#fca5a5', bg: 'rgba(239,68,68,0.15)', hint: 'Fecha de entrega vencida' },
-    { label: 'Listos para entregar', value: summary.ready_orders.length, icon: PackageCheck, color: '#86efac', bg: 'rgba(34,197,94,0.15)', hint: 'Completados sin retirar' },
-    { label: 'Stock crítico', value: criticalItems.length, icon: AlertTriangle, color: '#fcd34d', bg: 'rgba(245,158,11,0.15)', hint: 'Insumos y productos bajo mínimo' }
+    {
+      label: 'Listos para entregar',
+      value: summary.ready_orders.length,
+      icon: PackageCheck,
+      color: '#86efac',
+      bg: 'rgba(34,197,94,0.15)',
+      hint: blockedReadyOrders.length > 0
+        ? `Habilitados · ${blockedReadyOrders.length} completado(s) bloqueado(s)`
+        : 'Completados habilitados para retirar'
+    },
+    { label: 'Stock crítico', value: criticalItems.length, icon: AlertTriangle, color: '#fcd34d', bg: 'rgba(245,158,11,0.15)', hint: 'Insumos y productos en mínimo o menor' }
   ] : [];
 
   return (
@@ -203,6 +241,15 @@ const Dashboard = () => {
                 title="Listos para entregar (avisar al cliente)"
                 orders={summary.ready_orders}
                 emptyText=""
+              />
+            )}
+
+            {blockedReadyOrders.length > 0 && (
+              <OrdersPanel
+                title="Completados con entrega bloqueada"
+                orders={blockedReadyOrders}
+                emptyText=""
+                warningNotice="Estos pedidos están en estado Completado, pero el servidor impide entregarlos hasta cubrir sus faltantes o conciliar el inventario."
               />
             )}
           </>

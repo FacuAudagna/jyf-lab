@@ -27,8 +27,8 @@ export const validatePeriod = (filters) => {
 
 // Estado de una consulta de Informes. Los filtros en edición (draft) no cambian el resultado
 // aplicado ni la descarga hasta presionar «Consultar».
-const useReport = (reportKey, makeDefaults) => {
-  const [initial] = useState(makeDefaults);
+const useReport = (reportKey, makeDefaults, initialOverrides = null) => {
+  const [initial] = useState(() => ({ ...makeDefaults(), ...(initialOverrides || {}) }));
   const [draft, setDraft] = useState(initial);
   const [applied, setApplied] = useState(null);
   const [lastAttempt, setLastAttempt] = useState({ filters: initial, page: 1 });

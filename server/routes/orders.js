@@ -4,9 +4,10 @@ const pool = require('../db/pool');
 const verifyToken = require('../middleware/verifyToken');
 const requireAdmin = require('../middleware/requireAdmin');
 const PDFDocument = require('pdfkit');
-const { parseQtyInput, fromCents, toCents } = require('../domain/qty');
+const { parseQtyInput, fromCents, toCents, centsToNumber } = require('../domain/qty');
 const { DomainError, ConfirmationRequired, sendDomainError } = require('../domain/errors');
 const stock = require('../domain/stock');
+const orderSupplies = require('../domain/orderSupplies');
 
 const ORDER_NUMBER_LOCK_KEY = 240001;
 
@@ -80,9 +81,19 @@ const subtotalCents = (qtyCents, priceCents) =>
 
 // La fecha de entrega se compara contra la fecha del taller (zona horaria fijada en el pool).
 // Una fecha pasada no se rechaza: requiere que el usuario la confirme (confirm_past_date).
-const validateCustomerAndDate = async (client, idCustomer, deliveryDate, confirmPastDate) => {
-  const customer = await client.query('SELECT 1 FROM customers WHERE id_customer = $1', [idCustomer]);
+// Un cliente inactivo no puede asignarse a una orden nueva ni reemplazarse en una existente,
+// pero sí puede conservarse al editar una orden pendiente previa.
+const validateCustomerAndDate = async (client, idCustomer, deliveryDate, confirmPastDate, { allowInactiveCustomerId = null } = {}) => {
+  const customer = await client.query('SELECT id_customer, name, is_active FROM customers WHERE id_customer = $1', [idCustomer]);
   if (customer.rows.length === 0) throw new DomainError(400, 'CUSTOMER_NOT_FOUND', 'El cliente seleccionado no existe.');
+  const row = customer.rows[0];
+  if (!row.is_active && Number(row.id_customer) !== Number(allowInactiveCustomerId)) {
+    throw new DomainError(
+      400,
+      'CUSTOMER_INACTIVE',
+      `El cliente "${row.name}" está inactivo y no puede asignarse a nuevas órdenes ni seleccionarse como cliente nuevo.`
+    );
+  }
   if (!deliveryDate || confirmPastDate) return;
   const dateCheck = await client.query('SELECT $1::date < CURRENT_DATE AS is_past', [deliveryDate]);
   if (dateCheck.rows[0].is_past) {
@@ -185,6 +196,7 @@ router.get('/', verifyToken, async (req, res) => {
            o.row_version, o.stock_review_required,
            COALESCE(st.pending_total, 0) AS stock_pending_total,
            COALESCE(st.conserved_total, 0) AS stock_conserved_total,
+           COALESCE(sc.supplies_count, 0)::int AS supplies_consumptions_count,
            c.id_customer, c.name AS customer_name, c.last_name AS customer_last_name,
            c.email AS customer_email, c.phone AS customer_phone,
            u1.username AS creator_username
@@ -195,6 +207,10 @@ router.get('/', verifyToken, async (req, res) => {
       SELECT id_order, SUM(pending_qty) AS pending_total, SUM(conserved_qty) AS conserved_total
       FROM order_stock_lines GROUP BY id_order
     ) st ON st.id_order = o.id_order
+    LEFT JOIN (
+      SELECT id_order, COUNT(*)::int AS supplies_count
+      FROM order_supplies GROUP BY id_order
+    ) sc ON sc.id_order = o.id_order
     WHERE 1=1
   `;
   const values = [];
@@ -252,6 +268,7 @@ router.get('/:id', verifyToken, async (req, res) => {
       SELECT o.*,
              c.name AS customer_name, c.last_name AS customer_last_name,
              c.email AS customer_email, c.phone AS customer_phone,
+             c.is_active AS customer_is_active,
              u1.username AS creator_username,
              u2.username AS modifier_username
       FROM orders o
@@ -306,18 +323,62 @@ router.get('/:id', verifyToken, async (req, res) => {
       ORDER BY e.created_at ASC, e.id_event ASC
     `, [id]);
 
+    // Consumo explícito de insumos de fabricación (HU15 B1).
+    // Los costos internos se devuelven exclusivamente al administrador.
+    const suppliesRes = await pool.query(`
+      SELECT os.id_order_supply, os.id_supply, os.quantity, os.unit_cost_applied,
+             os.created_at, os.notes,
+             s.name AS supply_name, s.unit_of_measurement, s.is_active AS supply_is_active,
+             u.username AS author_name
+      FROM order_supplies os
+      JOIN supplies s ON s.id_supply = os.id_supply
+      LEFT JOIN users u ON u.id_user = os.created_by
+      WHERE os.id_order = $1
+      ORDER BY os.created_at ASC, os.id_order_supply ASC
+    `, [id]);
+
+    const isAdmin = req.user.role === 'admin';
+    let suppliesCostTotalCents = 0;
+    const suppliesConsumed = suppliesRes.rows.map((r) => {
+      const base = {
+        id_order_supply: r.id_order_supply,
+        id_supply: r.id_supply,
+        supply_name: r.supply_name,
+        unit_of_measurement: r.unit_of_measurement || 'unid.',
+        supply_is_active: r.supply_is_active,
+        quantity: centsToNumber(toCents(r.quantity)),
+        notes: r.notes || null,
+        created_at: r.created_at,
+        author_name: r.author_name || null
+      };
+      if (!isAdmin) return base;
+      const unitCostCents = toCents(r.unit_cost_applied);
+      const subCents = orderSupplies.lineCostCents(toCents(r.quantity), unitCostCents);
+      suppliesCostTotalCents += subCents;
+      return {
+        ...base,
+        unit_cost_applied: centsToNumber(unitCostCents),
+        subtotal: centsToNumber(subCents)
+      };
+    });
+
     const blockers = order.status === 'completado' || order.status === 'entregado' || order.stock_review_required
       ? await stock.deliveryBlockers(pool, order)
       : [];
 
-    res.json({
+    const payload = {
       ...order,
       items: itemsRes.rows,
+      supplies_consumed: suppliesConsumed,
       history: historyRes.rows,
       stock_events: eventsRes.rows,
       delivery_blockers: blockers,
       revert_targets: await getRevertTargets(pool, order)
-    });
+    };
+    if (isAdmin) {
+      payload.supplies_cost_total = centsToNumber(suppliesCostTotalCents);
+    }
+    res.json(payload);
   } catch (err) {
     console.error('Error al obtener detalle de la orden:', err);
     res.status(500).json({ error: 'Error interno al consultar la ficha técnica.' });
@@ -573,7 +634,8 @@ router.put('/:id', verifyToken, async (req, res) => {
       client,
       idCustomer,
       sameDate.rows[0].same ? null : deliveryDate,
-      req.body.confirm_past_date === true
+      req.body.confirm_past_date === true,
+      { allowInactiveCustomerId: currentOrder.id_customer }
     );
 
     const lines = await stock.loadOrderLines(client, currentOrder.id_order);
@@ -896,6 +958,44 @@ router.post('/:id/stock-reconciliation', verifyToken, requireAdmin, async (req, 
       body: {
         message: `Conciliación de inventario de ${order.order_number} registrada.`,
         covered_orders: result.covered
+      }
+    };
+  });
+});
+
+// POST /api/orders/:id/supplies-consumption - Registro explícito de insumos utilizados en fabricación (HU15 B1, solo Admin).
+// Body: { items: [{ id_supply, quantity }], notes, expected_version, request_id }.
+router.post('/:id/supplies-consumption', verifyToken, requireAdmin, async (req, res) => {
+  const userId = req.user.id;
+  return runOrderOperation(req, res, 'consumo_insumos', async (client, order, opKey) => {
+    const result = await orderSupplies.registerOrderSuppliesConsumption(client, order, {
+      userId,
+      items: req.body.items,
+      notes: req.body.notes,
+      opKey
+    });
+
+    // Trazabilidad en historial sin exponer costos internos al operador
+    const summaryList = result.consumedItems
+      .map(it => `${stock.fmt(toCents(it.quantity))} ${it.unit} de ${it.name}`)
+      .join(', ');
+    const noteSuffix = result.notes ? ` Nota: ${result.notes}` : '';
+    await insertHistory(
+      client,
+      order.id_order,
+      order.status,
+      order.status,
+      `Consumo de insumos registrado por administrador: ${summaryList}.${noteSuffix}`,
+      userId
+    );
+
+    return {
+      status: 201,
+      body: {
+        message: `Consumo de insumos registrado para ${order.order_number}.`,
+        consumed_items: result.consumedItems,
+        total_cost: result.totalCost,
+        critical_supplies: result.criticalSupplies
       }
     };
   });

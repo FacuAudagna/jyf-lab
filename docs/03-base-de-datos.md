@@ -8,12 +8,12 @@ El archivo raíz `schema.sql` es la única fuente de la verdad para la estructur
 Actualmente cuenta con las siguientes tablas:
 
 1. **`users`**: Administra los usuarios del sistema (operadores, administradores). Gestiona credenciales, roles y acceso.
-2. **`customers`**: Base de clientes del laboratorio. Soporta campos flexibles vía `preferences JSONB`.
+2. **`customers`**: Base de clientes del laboratorio (módulo completo HU12 / HT-01). Soporta campos flexibles vía `preferences JSONB` (conservando claves existentes como `tipo`, además de `favorite_products` y `notes`), baja lógica (`is_active BOOLEAN NOT NULL DEFAULT TRUE`), última actualización (`updated_at`) e índice único normalizado `idx_customers_email_lower` sobre `LOWER(BTRIM(email))` cuando el correo no es nulo/vacío (permitiendo teléfonos compartidos).
 3. **`supplies`**: Control de stock e inventario de materias primas e insumos de producción.
 4. **`products`**: Catálogo de productos finales comercializables (Banners, Tarjetas, Folletos, Talonarios, Vinilos) con stock actual, stock mínimo y precio de venta.
 5. **`orders`**: Registro transaccional de órdenes de trabajo asociadas a clientes, con fecha de registro, fecha de entrega, correlativo formal (`ORD-XXXXX`), estado operativo, total presupuestado y trazabilidad de usuario.
 6. **`order_products`**: Renglones del pedido (relación N:M) que congelan el precio unitario histórico (`unit_price_applied`) al momento de la venta y calculan subtotales.
-7. **`order_supplies`**: Insumos consumidos por cada pedido (relación N:M entre `orders` y `supplies`) con la cantidad (`quantity`) y el costo unitario histórico congelado (`unit_cost_applied`). Se elimina en cascada junto con la orden. Agregada en el Sprint 3 (BUG-S3-01); en bases existentes se crea con `node server/db/setup_sprint3.js`.
+7. **`order_supplies`**: Insumos consumidos por cada pedido (relación N:M entre `orders` y `supplies`) con cantidad (`quantity`), costo unitario histórico congelado al consumir (`unit_cost_applied`), trazabilidad de usuario y fecha (`created_by`, `created_at`), idempotencia (`operation_key`) y nota opcional (`notes`), más el índice `idx_order_supplies_order (id_order, id_order_supply)`. Se elimina en cascada junto con la orden. Creada en el Sprint 3 (BUG-S3-01) y extendida en la Migración 004 para el consumo explícito declarado por el administrador en órdenes en producción (HU15 B1).
 8. **`order_status_history`**: Bitácora cronológica de hitos de taller para auditar transiciones de estado, observaciones de etapa, usuario emisor y fecha/hora.
 9. **`designs`**: Referencias a archivos/diseños vinculados a una orden de trabajo.
 10. **`product_stock_movements`**: Auditoría de cada cambio del **saldo disponible neto** de productos (`products.current_stock`, que descuenta compromisos de pedidos y puede ser negativo). Tipos: `alta`, `carga`, `ajuste`, `consumo` (afectación a pedido), `reintegro` (unidades reutilizables devueltas), `liberacion` (cierre de un faltante sin unidades físicas) y `cobertura` (asigna unidades libres a un faltante, cantidad 0 y `allocated_qty`). `legacy = TRUE` identifica los movimientos anteriores a la corrección de stock. Se registra desde `server/db/stockMovements.js` dentro de la misma transacción que modifica el stock.
@@ -26,7 +26,13 @@ Actualmente cuenta con las siguientes tablas:
 
 ## Migraciones
 
-Las bases existentes se actualizan con `cd server && npm run migrate` (`server/db/migrate.js`, transaccional e idempotente). Antes de migrar una base con datos se debe crear un respaldo (`pg_dump -F c`). Los scripts `setup_sprint3.js`, `setup_sprint4.js` y `setup_stock_movements.js` son históricos: `setup_sprint4.js` además inserta datos de ejemplo, por lo que no debe usarse como migración. Una base nueva se crea con `schema.sql`, que ya incluye las migraciones 001, 002 y 003.
+Las bases existentes se actualizan con `cd server && npm run migrate` (`server/db/migrate.js`, transaccional e idempotente). Antes de migrar una base con datos se debe crear un respaldo (`pg_dump -F c`). Los scripts `setup_sprint3.js`, `setup_sprint4.js` y `setup_stock_movements.js` son históricos: `setup_sprint4.js` además inserta datos de ejemplo, por lo que no debe usarse como migración. Una base nueva se crea con `schema.sql`, que ya incluye las migraciones `001` a `005`:
+
+- `001_stock_allocation`: afectación de stock por orden, faltantes, conservación, auditoría e idempotencia.
+- `002_stock_delivery_and_operation_scope`: unidades entregadas por renglón, alcance de operaciones idempotentes y renglones históricos repetidos.
+- `003_fix_delivered_cycle`: corrige unidades entregadas heredadas de un ciclo anterior tras reactivar directamente en Completado.
+- `004_order_supplies_consumption`: agrega `created_by`, `created_at`, `operation_key`, `notes` e índice por orden en `order_supplies` (HU15 B1).
+- `005_customers_active_and_email_index`: agrega `is_active`, `updated_at`, índice de listado por vigencia/nombre e índice único normalizado `idx_customers_email_lower` en `customers` (HU12 / HT-01). Antes de crear el índice único verifica duplicados preexistentes y, si los detecta, los reporta sin borrar ni fusionar registros.
 
 La sesión de PostgreSQL usa la zona `America/Argentina/Buenos_Aires` (`server/db/pool.js`).
 

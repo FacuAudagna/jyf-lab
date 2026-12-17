@@ -6,6 +6,12 @@ const {
   FilterError, ORDER_STATUSES, parsePeriod, parseEnum, parseIdFilter, parseText, likePattern
 } = require('./filters');
 const { formatMoney, formatQty, formatDate, formatDateTime } = require('./format');
+const {
+  HAS_STOCK_SHORTAGE_SQL,
+  HAS_UNREGISTERED_STOCK_SQL,
+  IS_DELIVERY_BLOCKED_SQL,
+  IS_DELIVERABLE_READY_SQL
+} = require('../db/deliverySql');
 
 const STATUS_NAMES = {
   pendiente: 'Pendiente',
@@ -88,10 +94,12 @@ const ordersReport = {
                COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.name, c.last_name)), ''), 'Cliente no registrado') AS customer_name,
                (o.status IN ('pendiente', 'en_diseno', 'en_produccion') AND o.delivery_date < CURRENT_DATE) AS is_overdue,
                (o.status IN ('pendiente', 'en_diseno', 'en_produccion', 'completado') AND o.delivery_date = CURRENT_DATE) AS is_due_today,
-               (o.status = 'completado') AS is_ready,
-               (o.status = 'completado' AND o.delivery_date < CURRENT_DATE) AS is_pickup_overdue,
+               ${IS_DELIVERABLE_READY_SQL} AS is_ready,
+               (${IS_DELIVERABLE_READY_SQL} AND o.delivery_date < CURRENT_DATE) AS is_pickup_overdue,
+               ${IS_DELIVERY_BLOCKED_SQL} AS is_delivery_blocked,
                (CURRENT_DATE - o.delivery_date) AS days_late,
-               EXISTS (SELECT 1 FROM order_stock_lines sl WHERE sl.id_order = o.id_order AND sl.pending_qty > 0) AS has_stock_shortage
+               ${HAS_STOCK_SHORTAGE_SQL} AS has_stock_shortage,
+               ${HAS_UNREGISTERED_STOCK_SQL} AS has_unregistered_stock
         FROM orders o
         LEFT JOIN customers c ON c.id_customer = o.id_customer
         WHERE ${where.join(' AND ')}
@@ -101,9 +109,11 @@ const ordersReport = {
   summarySql: `SELECT COUNT(*)::int AS total,
                       COUNT(*) FILTER (WHERE is_overdue)::int AS overdue,
                       COUNT(*) FILTER (WHERE is_due_today)::int AS due_today,
-                      COUNT(*) FILTER (WHERE is_ready)::int AS ready
+                      COUNT(*) FILTER (WHERE is_ready)::int AS ready,
+                      COUNT(*) FILTER (WHERE is_delivery_blocked)::int AS blocked_ready
                FROM filtered`,
-  rowsSql: `SELECT id_order, order_number, status, customer_name, stock_review_required, has_stock_shortage,
+  rowsSql: `SELECT id_order, order_number, status, customer_name, stock_review_required,
+                   has_stock_shortage, has_unregistered_stock, is_delivery_blocked,
                    ${DATETIME_SQL('creation_date')} AS creation_date, ${DATE_SQL('delivery_date')} AS delivery_date,
                    is_overdue, is_due_today, is_ready, is_pickup_overdue, days_late
             FROM filtered ORDER BY delivery_date ASC, id_order ASC`,
@@ -111,11 +121,13 @@ const ordersReport = {
     { label: 'Pedidos', value: String(s.total) },
     { label: 'Atrasados', value: String(s.overdue) },
     { label: 'Vencen hoy', value: String(s.due_today) },
-    { label: 'Listos para entregar', value: String(s.ready) }
+    { label: 'Listos para entregar', value: String(s.ready) },
+    ...(s.blocked_ready > 0 ? [{ label: 'Completados bloqueados', value: String(s.blocked_ready) }] : [])
   ],
   notes: [
     'Las categorías atrasados, vencen hoy y listos pueden superponerse: no son sumandos del total.',
-    'Atrasado: Pendiente, En Diseño o En Producción con entrega anterior a hoy. Un Completado con fecha pasada es un retiro vencido, no un atraso de producción.',
+    'Atrasado: Pendiente, En Diseño o En Producción con entrega anterior a hoy. Un Completado listo con fecha pasada es un retiro vencido, no un atraso de producción.',
+    'Listos para entregar incluye solo pedidos Completados habilitados por el servidor (sin faltantes, conciliación pendiente ni renglones sin afectación registrada). Los bloqueados siguen visibles en el listado general con su motivo.',
     'Estados vigentes al generar la consulta; no se reconstruye el estado histórico.'
   ],
   pdfColumns: [
@@ -134,8 +146,10 @@ const situationText = (r) => {
   if (r.is_overdue) parts.push(`Atrasado ${r.days_late} ${r.days_late === 1 ? 'día' : 'días'}`);
   if (r.is_due_today) parts.push('Vence hoy');
   if (r.is_ready) parts.push(r.is_pickup_overdue ? `Listo para entregar (retiro vencido ${r.days_late} ${r.days_late === 1 ? 'día' : 'días'})` : 'Listo para entregar');
-  if (r.has_stock_shortage) parts.push('Faltante de stock: entrega bloqueada');
+  if (r.is_delivery_blocked) parts.push('Entrega bloqueada');
+  if (r.has_stock_shortage) parts.push('Faltante de stock');
   if (r.stock_review_required) parts.push('Conciliación de inventario pendiente');
+  if (r.has_unregistered_stock && !r.stock_review_required) parts.push('Sin afectación de stock registrada');
   return parts.length ? parts.join(' · ') : 'Sin alertas';
 };
 

@@ -67,9 +67,32 @@ const PeriodFields = ({ prefix, rep }) => (
   </>
 );
 
-const FilterActions = ({ rep }) => (
+// Combinaciones estructuralmente imposibles entre Estado y Situación en HU25
+// (aplica igual cualquiera sea el orden en que el usuario seleccione ambos filtros).
+const STATUS_LABEL_MAP = Object.fromEntries(STATUS_OPTIONS);
+const getIncompatibleOrdersFilter = (status, situation) => {
+  if (!status || status === 'all' || !situation || situation === 'all') return null;
+  const label = STATUS_LABEL_MAP[status] || status;
+  if (situation === 'ready' && status !== 'completado') {
+    return `Combinación incompatible: los pedidos en estado «${label}» no pueden figurar como «Listos para entregar» (solo aplica a pedidos Completados sin bloqueos de inventario).`;
+  }
+  if (situation === 'overdue') {
+    if (status === 'completado') {
+      return 'Combinación incompatible: un pedido «Completado» con fecha pasada figura como retiro vencido, no como atraso de producción («Atrasados»).';
+    }
+    if (status === 'entregado' || status === 'cancelado') {
+      return `Combinación incompatible: los pedidos en estado «${label}» no se consideran «Atrasados» en producción.`;
+    }
+  }
+  if (situation === 'due_today' && (status === 'entregado' || status === 'cancelado')) {
+    return `Combinación incompatible: los pedidos en estado «${label}» no se incluyen en «Vencen hoy».`;
+  }
+  return null;
+};
+
+const FilterActions = ({ rep, consultDisabled = false }) => (
   <div className="report-actions">
-    <button type="button" className="btn-primary" onClick={rep.consult} disabled={rep.status === 'loading'}>
+    <button type="button" className="btn-primary" onClick={rep.consult} disabled={rep.status === 'loading' || consultDisabled}>
       <Search size={16} /> {rep.status === 'loading' ? 'Consultando...' : 'Consultar'}
     </button>
     <button type="button" className="btn-secondary" onClick={rep.clear} disabled={rep.status === 'loading'}>
@@ -166,8 +189,9 @@ const TableBody = ({ rep, colSpan, renderRow, emptyText }) => {
 };
 
 // ── HU25 ──
-const OrdersView = ({ options, onViewOrder }) => {
-  const rep = useReport('orders', ordersDefaults);
+const OrdersView = ({ options, onViewOrder, initialCustomer }) => {
+  const rep = useReport('orders', ordersDefaults, initialCustomer ? { customer: initialCustomer } : null);
+  const incompatibility = getIncompatibleOrdersFilter(rep.draft.status, rep.draft.situation);
   return (
     <div className="page-stack">
       <div className="filters-bar report-filters">
@@ -175,7 +199,11 @@ const OrdersView = ({ options, onViewOrder }) => {
           <Field id="o-customer" label="Cliente">
             <select id="o-customer" className="form-control" value={rep.draft.customer} onChange={(e) => rep.updateDraft('customer', e.target.value)}>
               <option value="all">Todos los clientes</option>
-              {options.customers.map(c => <option key={c.id} value={String(c.id)}>{c.name}</option>)}
+              {options.customers.map(c => (
+                <option key={c.id} value={String(c.id)}>
+                  {c.name}{c.is_active === false ? ' (inactivo)' : ''}
+                </option>
+              ))}
             </select>
           </Field>
           <Field id="o-status" label="Estado">
@@ -199,7 +227,12 @@ const OrdersView = ({ options, onViewOrder }) => {
           </Field>
           <PeriodFields prefix="o" rep={rep} />
         </div>
-        <FilterActions rep={rep} />
+        {incompatibility && (
+          <AlertMessage type="warning">
+            {incompatibility} Cambiá uno de los dos filtros para consultar; la última consulta válida y su descarga PDF se conservan intactas.
+          </AlertMessage>
+        )}
+        <FilterActions rep={rep} consultDisabled={Boolean(incompatibility)} />
       </div>
       <ResultHeader rep={rep} />
       <div className="table-card">
@@ -219,9 +252,11 @@ const OrdersView = ({ options, onViewOrder }) => {
                   {r.is_overdue && <span className="stock-tag stock-tag-short">Atrasado {r.days_late} {r.days_late === 1 ? 'día' : 'días'}</span>}
                   {r.is_due_today && <span className="stock-tag stock-tag-review">Vence hoy</span>}
                   {r.is_ready && <span className="stock-tag stock-tag-kept">{r.is_pickup_overdue ? `Listo · retiro vencido ${r.days_late} d` : 'Listo para entregar'}</span>}
+                  {r.is_delivery_blocked && <span className="stock-tag stock-tag-short">Entrega bloqueada</span>}
                   {r.has_stock_shortage && <span className="stock-tag stock-tag-short">Faltante de stock</span>}
                   {r.stock_review_required && <span className="stock-tag stock-tag-review">Conciliación pendiente</span>}
-                  {!r.is_overdue && !r.is_due_today && !r.is_ready && !r.has_stock_shortage && !r.stock_review_required && <span className="cell-muted">Sin alertas</span>}
+                  {r.has_unregistered_stock && !r.stock_review_required && <span className="stock-tag stock-tag-review">Sin afectación registrada</span>}
+                  {!r.is_overdue && !r.is_due_today && !r.is_ready && !r.is_delivery_blocked && !r.has_stock_shortage && !r.stock_review_required && !r.has_unregistered_stock && <span className="cell-muted">Sin alertas</span>}
                 </div>
               </td>
               <td className="col-right">
@@ -440,6 +475,8 @@ const Informes = () => {
   const views = VIEWS.filter(v => !v.adminOnly || isAdmin);
   const [searchParams, setSearchParams] = useSearchParams();
   const requested = searchParams.get('vista');
+  const requestedCustomer = searchParams.get('customer');
+  const validCustomerParam = requestedCustomer && /^\d+$/.test(requestedCustomer) ? requestedCustomer : null;
   const active = views.find(v => v.key === requested) || views[0];
   const [options, setOptions] = useState({ customers: [], products: [], users: [] });
   const [optionsError, setOptionsError] = useState('');
@@ -473,7 +510,14 @@ const Informes = () => {
           ))}
         </nav>
 
-        {active.key === 'seguimiento' && <OrdersView key="seguimiento" options={options} onViewOrder={setViewOrderId} />}
+        {active.key === 'seguimiento' && (
+          <OrdersView
+            key={`seguimiento-${validCustomerParam || 'all'}`}
+            options={options}
+            onViewOrder={setViewOrderId}
+            initialCustomer={validCustomerParam}
+          />
+        )}
         {active.key === 'stock-critico' && <CriticalView key="stock-critico" />}
         {active.key === 'presupuestos' && isAdmin && <BudgetsView key="presupuestos" />}
         {active.key === 'productos-solicitados' && isAdmin && <RequestedView key="productos-solicitados" options={options} />}

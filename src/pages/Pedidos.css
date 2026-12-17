@@ -294,6 +294,11 @@
   color: #a5b4fc;
 }
 
+.stock-tag-supplies {
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+}
+
 /* ─── Carga de productos del pedido: buscar → elegir → revisar → agregar ─── */
 .product-picker {
   display: flex;

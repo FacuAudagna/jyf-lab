@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { X, FileText, AlertTriangle } from 'lucide-react';
+import { X, FileText, AlertTriangle, Layers } from 'lucide-react';
 import AlertMessage from './AlertMessage';
 import StatusBadge from './StatusBadge';
+import { useAuth } from '../context/AuthContext';
 import { formatMoney, formatQty, formatDate, formatDateTime } from '../utils/format';
 import { STATUS_COLORS, statusLabel } from '../utils/orderStatus';
 import { STOCK_EVENT_LABELS } from '../utils/stockLabels';
@@ -10,8 +11,10 @@ import '../pages/Pedidos.css';
 
 const PRODUCTION_STATUSES = ['en_produccion', 'completado', 'entregado'];
 
-// Ficha técnica de solo lectura de una orden (HU21), reutilizada por Pedidos e Informes.
-const OrderDetailModal = ({ orderId, onClose, onLoadError }) => {
+// Ficha técnica de solo lectura de una orden (HU21), reutilizada por Pedidos, Clientes e Informes.
+const OrderDetailModal = ({ orderId, onClose, onLoadError, onRegisterSupplies }) => {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
   const [detailOrder, setDetailOrder] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -208,6 +211,59 @@ const OrderDetailModal = ({ orderId, onClose, onLoadError }) => {
                 </div>
               )}
 
+              {detailOrder.supplies_consumed?.length > 0 && (
+                <div>
+                  <div className="section-title">Insumos Utilizados (Registro Interno):</div>
+                  <div className="mini-table-wrap">
+                    <table className="mini-table" style={{ minWidth: isAdmin ? '640px' : '500px' }}>
+                      <thead>
+                        <tr>
+                          <th>INSUMO</th>
+                          <th className="col-right">CANTIDAD</th>
+                          {isAdmin && <th className="col-right">COSTO UNIT. HIST.</th>}
+                          {isAdmin && <th className="col-right">SUBTOTAL</th>}
+                          <th>REGISTRO</th>
+                          <th>NOTA</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {detailOrder.supplies_consumed.map((sc) => (
+                          <tr key={sc.id_order_supply}>
+                            <td className="cell-title">
+                              {sc.supply_name}
+                              {sc.supply_is_active === false && (
+                                <span className="stock-tag stock-tag-review" style={{ marginLeft: '6px' }}>Inactivo</span>
+                              )}
+                            </td>
+                            <td className="col-right" style={{ whiteSpace: 'nowrap' }}>{formatQty(sc.quantity)} {sc.unit_of_measurement}</td>
+                            {isAdmin && <td className="col-right" style={{ whiteSpace: 'nowrap' }}>{sc.unit_cost_applied !== undefined ? formatMoney(sc.unit_cost_applied) : '—'}</td>}
+                            {isAdmin && (
+                              <td className="col-right" style={{ fontWeight: 600, color: '#a5b4fc', whiteSpace: 'nowrap' }}>
+                                {sc.subtotal !== undefined ? formatMoney(sc.subtotal) : '—'}
+                              </td>
+                            )}
+                            <td style={{ fontSize: '12px', color: '#94a3b8', whiteSpace: 'nowrap' }}>
+                              {formatDateTime(sc.created_at)}
+                              {sc.author_name && <div>{sc.author_name}</div>}
+                            </td>
+                            <td style={{ fontSize: '12px', color: '#cbd5e1' }}>{sc.notes || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {isAdmin && detailOrder.supplies_cost_total !== undefined && (
+                    <div className="total-box" style={{ marginTop: '10px' }}>
+                      <span className="total-box-label">Costo Total de Insumos (Interno):</span>
+                      <div className="total-box-value">{formatMoney(detailOrder.supplies_cost_total)}</div>
+                    </div>
+                  )}
+                  <p className="form-hint">
+                    Consumo interno de fabricación. Los materiales y costos internos no figuran en el comprobante PDF del cliente.
+                  </p>
+                </div>
+              )}
+
               <div>
                 <div className="section-title">Trazabilidad y Línea de Tiempo de Taller:</div>
                 <div className="history-list">
@@ -255,16 +311,27 @@ const OrderDetailModal = ({ orderId, onClose, onLoadError }) => {
         </div>
 
         <div className="modal-footer modal-footer-split">
-          <button
-            type="button"
-            onClick={handleDownloadPdf}
-            className="btn-primary"
-            disabled={downloadingPdf || !detailOrder}
-            style={{ background: 'linear-gradient(135deg, #4f46e5, #7c3aed)' }}
-          >
-            <FileText size={16} />
-            {downloadingPdf ? 'Generando PDF...' : 'Descargar Comprobante PDF'}
-          </button>
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              className="btn-primary"
+              disabled={downloadingPdf || !detailOrder}
+              style={{ background: 'linear-gradient(135deg, #4f46e5, #7c3aed)' }}
+            >
+              <FileText size={16} />
+              {downloadingPdf ? 'Generando PDF...' : 'Descargar Comprobante PDF'}
+            </button>
+            {isAdmin && onRegisterSupplies && detailOrder?.status === 'en_produccion' && (
+              <button
+                type="button"
+                onClick={() => onRegisterSupplies(detailOrder)}
+                className="btn-secondary"
+              >
+                <Layers size={16} /> Registrar consumo de insumos
+              </button>
+            )}
+          </div>
           <button type="button" onClick={onClose} className="btn-secondary">Cerrar Vista</button>
         </div>
       </div>

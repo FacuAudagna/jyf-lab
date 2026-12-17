@@ -40,7 +40,12 @@ before(async () => {
 test('La 002 se aplica sobre la 001, marca unidades entregadas y es idempotente', async () => {
   const before = await withClient(TEST_DB, (c) => c.query('SELECT SUM(current_stock) s, (SELECT COUNT(*) FROM product_stock_movements) m FROM products').then(r => r.rows[0]));
   const applied = await migrate(TEST_DB);
-  assert.deepEqual(applied.map(a => a.id), ['002_stock_delivery_and_operation_scope', '003_fix_delivered_cycle']);
+  assert.deepEqual(applied.map(a => a.id), [
+    '002_stock_delivery_and_operation_scope',
+    '003_fix_delivered_cycle',
+    '004_order_supplies_consumption',
+    '005_customers_active_and_email_index'
+  ]);
   assert.equal(applied[0].result.lines_marked_delivered, 1);
   assert.equal(applied[1].result.lines_corrected, 0);
   assert.equal((await migrate(TEST_DB)).length, 0);

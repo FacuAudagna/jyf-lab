@@ -15,6 +15,7 @@ const ICONS = {
   disenos: <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>,
   informes: <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="5" width="3" height="13"/></svg>,
   usuarios: <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>,
+  perfil: <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 1 0-16 0"/></svg>,
   logout: <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
 };
 
@@ -107,6 +108,7 @@ const Layout = ({ title, subtitle, children }) => {
         </nav>
 
         <div className="sidebar-footer">
+          {renderNavItem({ to: '/perfil', label: 'Mi Perfil', icon: 'perfil' })}
           <button onClick={handleLogout} className="nav-item logout-btn" title="Cerrar Sesión">
             {ICONS.logout}
             <span className="nav-label">Cerrar Sesión</span>
@@ -127,7 +129,7 @@ const Layout = ({ title, subtitle, children }) => {
               {subtitle && <p className="topbar-subtitle">{subtitle}</p>}
             </div>
           </div>
-          <div className="topbar-user">
+          <Link to="/perfil" className="topbar-user topbar-user-link" title="Ir a Mi Perfil">
             <div className="user-avatar">
               {user?.username?.charAt(0).toUpperCase()}
             </div>
@@ -137,7 +139,7 @@ const Layout = ({ title, subtitle, children }) => {
                 {user?.role}
               </span>
             </div>
-          </div>
+          </Link>
         </header>
 
         {children}

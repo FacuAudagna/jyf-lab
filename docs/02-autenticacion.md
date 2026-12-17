@@ -30,3 +30,11 @@ Se envía un POST a `/api/auth/logout`. El backend simplemente responde con un c
 
 ## Protección de Rutas (Frontend)
 El componente `ProtectedRoute.jsx` envuelve las rutas privadas. Si un usuario no está logueado y trata de acceder a `/dashboard`, este componente lo redirige de inmediato a `/login`. También permite protección por roles si pasamos el prop `allowedRoles={['admin']}`.
+
+## Gestión de Perfil Propio y Política de Contraseñas (HU17 A · Cierre PP3)
+Ambos roles (`admin` y `operador`) disponen de la pantalla `/perfil` (`src/pages/Profile.jsx`), accesible desde el menú lateral (**Mi Perfil**) o la cabecera superior:
+- **Campos de solo lectura:** correo electrónico (`email`), rol asignado (`role`), vigencia (`is_active`) y fecha de alta (`created_at`). El cambio de correo con reverificación no forma parte del alcance actual.
+- **Edición del nombre de usuario (`PUT /api/auth/profile`):** opera estrictamente sobre `req.user.id` (ignora cualquier intento de enviar `role`, `email`, `is_active` o `id_user`), valida unicidad insensible a mayúsculas y actualiza la cabecera en tiempo real mediante `AuthContext.updateUser`.
+- **Cambio de contraseña (`PUT /api/auth/password`):** solicita `current_password`, `new_password` y `confirm_password`. Una contraseña actual incorrecta devuelve **HTTP 400** (`INVALID_CURRENT_PASSWORD`) y **no 401**, de modo que el interceptor global de Axios no expulsa la sesión activa. Al actualizar la clave se invalidan `reset_token` y `reset_token_expires`.
+- **Política compartida de contraseñas:** mínimo 8 caracteres con al menos una mayúscula, una minúscula y un dígito (`/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/`), validada tanto en cliente (`src/utils/password.js`) como en servidor (`server/domain/password.js`) en registro, recuperación por token y cambio de contraseña.
+- **Tratamiento de otras sesiones:** como los JWT emitidos son sin estado (*stateless*, vencimiento 8 h), otras sesiones ya abiertas con el mismo usuario siguen vigentes hasta su expiración salvo que el usuario cierre sesión o un administrador desactive la cuenta (`verifyToken.js` consulta `role` e `is_active` en PostgreSQL en cada solicitud y revoca el acceso al instante con `401`).

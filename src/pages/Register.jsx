@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import axios from 'axios';
+import { validatePassword } from '../utils/password';
 import './Login.css';
 
 const Register = () => {
@@ -29,9 +30,9 @@ const Register = () => {
     if (!username || !email || !password || !confirmPassword) return setError('Completa todos los campos.');
     if (password !== confirmPassword) return setError('Las contraseñas no coinciden.');
     
-    const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/;
-    if (!passwordRegex.test(password)) {
-      return setError('La contraseña debe tener al menos 8 caracteres, incluyendo mayúsculas, minúsculas y números.');
+    const passwordErr = validatePassword(password);
+    if (passwordErr) {
+      return setError(passwordErr);
     }
 
     setIsSubmitting(true);

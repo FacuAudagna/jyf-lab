@@ -91,9 +91,12 @@ export const AuthProvider = ({ children }) => {
   };
 
   const clearSessionExpired = useCallback(() => setSessionExpired(false), []);
+  const updateUser = useCallback((nextUser) => {
+    setUser(prev => ({ ...(prev || {}), ...nextUser }));
+  }, []);
 
   return (
-    <AuthContext.Provider value={{ user, login, logout, loading, sessionExpired, clearSessionExpired }}>
+    <AuthContext.Provider value={{ user, login, logout, updateUser, loading, sessionExpired, clearSessionExpired }}>
       {!loading && children}
     </AuthContext.Provider>
   );

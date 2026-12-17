@@ -69,7 +69,11 @@ test('Una base ya migrada con la 002 anterior se corrige con la 003 sin tocar sa
   assert.deepEqual(before.lines, [{ id_order: 1, b: 4, d: 4 }, { id_order: 2, b: 2, d: 2 }]);
 
   const applied = await migrate(TEST_DB);
-  assert.deepEqual(applied.map(a => a.id), ['003_fix_delivered_cycle']);
+  assert.deepEqual(applied.map(a => a.id), [
+    '003_fix_delivered_cycle',
+    '004_order_supplies_consumption',
+    '005_customers_active_and_email_index'
+  ]);
   assert.deepEqual(applied[0].result, { lines_corrected: 1, orders: ['ORD-00001'] });
   assert.equal((await migrate(TEST_DB)).length, 0);
 
@@ -113,7 +117,13 @@ test('Conciliación pendiente con el mismo historial: el ciclo nuevo no queda co
     await c.query('DELETE FROM product_stock_movements WHERE id_order = 1');
     await c.query("UPDATE products SET current_stock = 10 WHERE id_product = 1");
   });
-  assert.deepEqual((await migrate(TEST_DB)).map(a => a.id), ['001_stock_allocation', '002_stock_delivery_and_operation_scope', '003_fix_delivered_cycle']);
+  assert.deepEqual((await migrate(TEST_DB)).map(a => a.id), [
+    '001_stock_allocation',
+    '002_stock_delivery_and_operation_scope',
+    '003_fix_delivered_cycle',
+    '004_order_supplies_consumption',
+    '005_customers_active_and_email_index'
+  ]);
   const admin = await h.createUser('admin', 'admin_c5');
   const operator = await h.createUser('operador', 'operador_c5b');
   const detail = (await h.request('GET', '/api/orders/1', { user: admin })).body;

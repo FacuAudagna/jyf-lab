@@ -6,14 +6,37 @@ const crypto = require('crypto');
 const pool = require('../db/pool');
 const verifyToken = require('../middleware/verifyToken');
 const { sendEmail } = require('../utils/email');
+const { validatePassword } = require('../domain/password');
+
+const cleanUsername = (value) => (typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '');
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // POST /api/auth/register
 router.post('/register', async (req, res) => {
-  const { username, email, password } = req.body;
+  const { username, email, password } = req.body || {};
+  const trimmedUsername = cleanUsername(username);
+  const trimmedEmail = typeof email === 'string' ? email.trim() : '';
+
+  if (!trimmedUsername) {
+    return res.status(400).json({ error: 'El nombre de usuario es obligatorio.' });
+  }
+  if (trimmedUsername.length > 100) {
+    return res.status(400).json({ error: 'El nombre de usuario no puede superar los 100 caracteres.' });
+  }
+  if (!trimmedEmail || !EMAIL_PATTERN.test(trimmedEmail)) {
+    return res.status(400).json({ error: 'El correo electrónico no tiene un formato válido.' });
+  }
+  const passwordErr = validatePassword(password);
+  if (passwordErr) {
+    return res.status(400).json({ error: passwordErr, code: 'WEAK_PASSWORD' });
+  }
 
   try {
     // 1. Check if email or username exists
-    const userCheck = await pool.query('SELECT * FROM users WHERE email = $1 OR username = $2', [email, username]);
+    const userCheck = await pool.query(
+      'SELECT id_user FROM users WHERE LOWER(email) = LOWER($1) OR LOWER(username) = LOWER($2)',
+      [trimmedEmail, trimmedUsername]
+    );
     if (userCheck.rows.length > 0) {
       return res.status(400).json({ error: 'El email o nombre de usuario ya está registrado' });
     }
@@ -27,13 +50,13 @@ router.post('/register', async (req, res) => {
 
     // 4. Check if it's the first user to assign 'admin' role
     const usersCount = await pool.query('SELECT COUNT(*) FROM users');
-    const role = parseInt(usersCount.rows[0].count) === 0 ? 'admin' : 'operador';
+    const role = parseInt(usersCount.rows[0].count, 10) === 0 ? 'admin' : 'operador';
 
     // 5. Insert user
     await pool.query(
       `INSERT INTO users (username, email, password_hash, verification_token, is_verified, role) 
        VALUES ($1, $2, $3, $4, FALSE, $5)`,
-      [username, email, hash, verificationToken, role]
+      [trimmedUsername, trimmedEmail, hash, verificationToken, role]
     );
 
     // 5. Send verification email
@@ -41,11 +64,11 @@ router.post('/register', async (req, res) => {
     const verifyLink = `${frontendUrl}/verify-email?token=${verificationToken}`;
     
     await sendEmail({
-      to: email,
+      to: trimmedEmail,
       subject: 'JYF Lab - Verifica tu cuenta',
       html: `
         <h1>Bienvenido a JYF Lab</h1>
-        <p>Hola ${username}, gracias por registrarte.</p>
+        <p>Hola ${trimmedUsername}, gracias por registrarte.</p>
         <p>Por favor, verifica tu cuenta haciendo clic en el siguiente enlace:</p>
         <a href="${verifyLink}" style="display:inline-block;padding:10px 20px;background:#6366f1;color:white;text-decoration:none;border-radius:5px;">Verificar mi cuenta</a>
         <p>O copia y pega esta URL en tu navegador: <br> ${verifyLink}</p>
@@ -54,6 +77,9 @@ router.post('/register', async (req, res) => {
 
     res.status(201).json({ message: 'Usuario registrado. Por favor revisa tu email para verificar la cuenta.' });
   } catch (err) {
+    if (err.code === '23505') {
+      return res.status(400).json({ error: 'El email o nombre de usuario ya está registrado' });
+    }
     console.error(err);
     res.status(500).json({ error: 'Error interno del servidor' });
   }
@@ -125,7 +151,10 @@ router.post('/login', async (req, res) => {
         id_user: user.id_user,
         username: user.username,
         email: user.email,
-        role: user.role
+        role: user.role,
+        is_active: user.is_active,
+        is_verified: user.is_verified,
+        created_at: user.created_at
       }
     });
 
@@ -181,7 +210,15 @@ router.post('/forgot-password', async (req, res) => {
 
 // POST /api/auth/reset-password
 router.post('/reset-password', async (req, res) => {
-  const { token, newPassword } = req.body;
+  const { token, newPassword } = req.body || {};
+
+  if (!token || typeof token !== 'string') {
+    return res.status(400).json({ error: 'El enlace de recuperación es inválido o ha expirado.' });
+  }
+  const passwordErr = validatePassword(newPassword);
+  if (passwordErr) {
+    return res.status(400).json({ error: passwordErr, code: 'WEAK_PASSWORD' });
+  }
 
   try {
     const result = await pool.query(
@@ -212,7 +249,10 @@ router.post('/reset-password', async (req, res) => {
 // GET /api/auth/me
 router.get('/me', verifyToken, async (req, res) => {
   try {
-    const result = await pool.query('SELECT id_user, username, email, role FROM users WHERE id_user = $1', [req.user.id]);
+    const result = await pool.query(
+      'SELECT id_user, username, email, role, is_active, is_verified, created_at FROM users WHERE id_user = $1',
+      [req.user.id]
+    );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Usuario no encontrado' });
     }
@@ -220,6 +260,113 @@ router.get('/me', verifyToken, async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error interno del servidor' });
+  }
+});
+
+// PUT /api/auth/profile - Editar perfil propio (HU17 A): solo nombre de usuario.
+// Opera estrictamente sobre req.user.id e ignora role, email, is_active y cualquier otro campo.
+router.put('/profile', verifyToken, async (req, res) => {
+  const nextUsername = cleanUsername(req.body?.username);
+  if (!nextUsername) {
+    return res.status(400).json({ error: 'El nombre de usuario es obligatorio.' });
+  }
+  if (nextUsername.length > 100) {
+    return res.status(400).json({ error: 'El nombre de usuario no puede superar los 100 caracteres.' });
+  }
+
+  try {
+    const dup = await pool.query(
+      'SELECT id_user FROM users WHERE LOWER(username) = LOWER($1) AND id_user <> $2',
+      [nextUsername, req.user.id]
+    );
+    if (dup.rows.length > 0) {
+      return res.status(409).json({
+        error: 'Ese nombre de usuario ya está en uso por otra cuenta.',
+        code: 'USERNAME_ALREADY_EXISTS'
+      });
+    }
+
+    const updated = await pool.query(
+      `UPDATE users
+       SET username = $1
+       WHERE id_user = $2
+       RETURNING id_user, username, email, role, is_active, is_verified, created_at`,
+      [nextUsername, req.user.id]
+    );
+
+    if (updated.rows.length === 0) {
+      return res.status(404).json({ error: 'Usuario no encontrado.' });
+    }
+
+    res.json({
+      message: 'Nombre de usuario actualizado correctamente.',
+      user: updated.rows[0]
+    });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({
+        error: 'Ese nombre de usuario ya está en uso por otra cuenta.',
+        code: 'USERNAME_ALREADY_EXISTS'
+      });
+    }
+    console.error('Error al actualizar perfil:', err);
+    res.status(500).json({ error: 'Error interno al actualizar el perfil.' });
+  }
+});
+
+// PUT /api/auth/password - Cambio de contraseña propio (HU17 A).
+// IMPORTANTE: una clave actual incorrecta devuelve 400 (NO 401) para no disparar el interceptor global de sesión expirada.
+// Invalida enlaces de recuperación previos (reset_token / reset_token_expires).
+router.put('/password', verifyToken, async (req, res) => {
+  const { current_password, new_password, confirm_password } = req.body || {};
+
+  if (!current_password || !new_password || !confirm_password) {
+    return res.status(400).json({ error: 'Completá la contraseña actual, la nueva contraseña y su confirmación.' });
+  }
+  if (typeof current_password !== 'string' || typeof new_password !== 'string' || typeof confirm_password !== 'string') {
+    return res.status(400).json({ error: 'Los datos de contraseña no tienen un formato válido.' });
+  }
+  if (new_password !== confirm_password) {
+    return res.status(400).json({ error: 'La nueva contraseña y su confirmación no coinciden.', code: 'PASSWORD_MISMATCH' });
+  }
+  const passwordErr = validatePassword(new_password);
+  if (passwordErr) {
+    return res.status(400).json({ error: passwordErr, code: 'WEAK_PASSWORD' });
+  }
+
+  try {
+    const userRes = await pool.query('SELECT id_user, password_hash FROM users WHERE id_user = $1', [req.user.id]);
+    if (userRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Usuario no encontrado.' });
+    }
+
+    const validCurrent = await bcrypt.compare(current_password, userRes.rows[0].password_hash);
+    if (!validCurrent) {
+      return res.status(400).json({
+        error: 'La contraseña actual es incorrecta.',
+        code: 'INVALID_CURRENT_PASSWORD'
+      });
+    }
+
+    if (new_password === current_password) {
+      return res.status(400).json({
+        error: 'La nueva contraseña debe ser diferente a la actual.',
+        code: 'SAME_PASSWORD'
+      });
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const hash = await bcrypt.hash(new_password, salt);
+
+    await pool.query(
+      'UPDATE users SET password_hash = $1, reset_token = NULL, reset_token_expires = NULL WHERE id_user = $2',
+      [hash, req.user.id]
+    );
+
+    res.json({ message: 'Contraseña actualizada correctamente. Los enlaces de recuperación anteriores fueron invalidados.' });
+  } catch (err) {
+    console.error('Error al cambiar contraseña:', err);
+    res.status(500).json({ error: 'Error interno al actualizar la contraseña.' });
   }
 });
 

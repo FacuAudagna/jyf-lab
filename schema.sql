@@ -25,8 +25,14 @@ CREATE TABLE customers (
     phone VARCHAR(20),
     birth_date DATE,
     preferences JSONB DEFAULT '{}', -- Flexibilidad NoSQL dentro de SQL
-    registration_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    registration_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+CREATE INDEX idx_customers_active_name ON customers (is_active, name, last_name);
+CREATE UNIQUE INDEX idx_customers_email_lower
+  ON customers (LOWER(BTRIM(email)))
+  WHERE email IS NOT NULL AND BTRIM(email) <> '';
 
 -- 2. Tabla de Insumos (Stock)
 CREATE TABLE supplies (
@@ -96,8 +102,13 @@ CREATE TABLE order_supplies (
     id_order INT NOT NULL REFERENCES orders(id_order) ON DELETE CASCADE,
     id_supply INT NOT NULL REFERENCES supplies(id_supply),
     quantity DECIMAL(10,2) NOT NULL CHECK (quantity > 0),
-    unit_cost_applied DECIMAL(10,2) NOT NULL CHECK (unit_cost_applied >= 0) -- Costo unitario histórico al momento de la cotización
+    unit_cost_applied DECIMAL(10,2) NOT NULL CHECK (unit_cost_applied >= 0), -- Costo unitario histórico al momento del consumo
+    created_by INT REFERENCES users(id_user),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    operation_key VARCHAR(80),
+    notes TEXT
 );
+CREATE INDEX idx_order_supplies_order ON order_supplies (id_order, id_order_supply);
 
 -- 5.2. Movimientos de Stock de Productos (Auditoría de cambios del saldo disponible neto)
 -- products.current_stock es el SALDO DISPONIBLE NETO: unidades libres menos compromisos pendientes
@@ -214,4 +225,6 @@ CREATE TABLE schema_migrations (
 INSERT INTO schema_migrations (id, description)
 VALUES ('001_stock_allocation', 'Afectación de stock por orden, faltantes, conservación, auditoría e idempotencia'),
        ('002_stock_delivery_and_operation_scope', 'Unidades entregadas por renglón, alcance de operaciones idempotentes y renglones históricos repetidos'),
-       ('003_fix_delivered_cycle', 'Corrige unidades entregadas heredadas de un ciclo anterior tras reactivar directamente en Completado');
+       ('003_fix_delivered_cycle', 'Corrige unidades entregadas heredadas de un ciclo anterior tras reactivar directamente en Completado'),
+       ('004_order_supplies_consumption', 'Agrega auditoría de consumo de insumos por orden (usuario, fecha, operación y nota) e índice por orden'),
+       ('005_customers_active_and_email_index', 'Agrega vigencia lógica (is_active), updated_at e índice único normalizado de email en clientes');

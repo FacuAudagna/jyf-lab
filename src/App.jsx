@@ -9,7 +9,9 @@ import InDevelopment from './pages/InDevelopment';
 import Insumos from './pages/Insumos';
 import Pedidos from './pages/Pedidos';
 import Productos from './pages/Productos';
+import Clientes from './pages/Clientes';
 import Users from './pages/Users';
+import Profile from './pages/Profile';
 import Informes from './pages/Informes';
 import ProtectedRoute from './components/ProtectedRoute';
 import './index.css';
@@ -27,16 +29,17 @@ function App() {
 
           {/* Rutas protegidas */}
           <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+          <Route path="/perfil" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
           <Route path="/usuarios" element={<ProtectedRoute allowedRoles={['admin']}><Users /></ProtectedRoute>} />
 
           {/* Módulos de Operación y Catálogo */}
+          <Route path="/clientes" element={<ProtectedRoute><Clientes /></ProtectedRoute>} />
           <Route path="/pedidos" element={<ProtectedRoute><Pedidos /></ProtectedRoute>} />
           <Route path="/productos" element={<ProtectedRoute><Productos /></ProtectedRoute>} />
           <Route path="/insumos" element={<ProtectedRoute><Insumos /></ProtectedRoute>} />
           <Route path="/informes" element={<ProtectedRoute allowedRoles={['admin', 'operador']}><Informes /></ProtectedRoute>} />
 
           {/* Módulos en desarrollo */}
-          <Route path="/clientes" element={<ProtectedRoute><InDevelopment title="Clientes" /></ProtectedRoute>} />
           <Route path="/disenos" element={<ProtectedRoute><InDevelopment title="Diseños" /></ProtectedRoute>} />
 
           {/* Redirigir cualquier otra ruta */}

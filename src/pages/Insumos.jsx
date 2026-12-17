@@ -16,6 +16,7 @@ const UNITS = [
   { value: 'unidades', label: 'Unidades' },
   { value: 'ml', label: 'Mililitros (ml)' },
   { value: 'mts', label: 'Metros (mts)' },
+  { value: 'm2', label: 'Metros cuadrados (m²)' },
   { value: 'gramos', label: 'Gramos (g)' },
   { value: 'hojas', label: 'Hojas' }
 ];
@@ -320,6 +321,9 @@ const Insumos = () => {
                       <label>Unidad de Medida</label>
                       <select className="form-control" value={formData.unit_of_measurement} onChange={updateField('unit_of_measurement')}>
                         {UNITS.map(u => <option key={u.value} value={u.value}>{u.label}</option>)}
+                        {formData.unit_of_measurement && !UNITS.some(u => u.value === formData.unit_of_measurement) && (
+                          <option value={formData.unit_of_measurement}>{formData.unit_of_measurement}</option>
+                        )}
                       </select>
                     </div>
                     <div className="form-group">

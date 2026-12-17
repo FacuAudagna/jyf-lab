@@ -4,6 +4,13 @@ const pool = require('../db/pool');
 const verifyToken = require('../middleware/verifyToken');
 const requireAdmin = require('../middleware/requireAdmin');
 
+router.param('id', (req, res, next, id) => {
+  if (!/^\d+$/.test(id) || id.length > 9) {
+    return res.status(404).json({ error: 'Insumo no encontrado.' });
+  }
+  next();
+});
+
 // GET /api/supplies - Listar insumos con filtros (búsqueda y estado) + Join con creador/modificador
 router.get('/', verifyToken, async (req, res) => {
   const { name, is_active } = req.query;

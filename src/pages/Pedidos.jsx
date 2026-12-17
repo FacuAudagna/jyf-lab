@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   Search, Plus, Eye, Pencil, FastForward, Ban, Trash2,
   FileText, AlertTriangle, CheckCircle2, Palette, Cog, Truck, Clock,
-  RotateCcw, X, UserPlus, ArrowRight, ArrowLeft, Save, PackageOpen, ClipboardCheck
+  RotateCcw, X, UserPlus, ArrowRight, ArrowLeft, Save, PackageOpen, ClipboardCheck, Layers
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import AlertMessage from '../components/AlertMessage';
@@ -12,6 +12,8 @@ import ConfirmModal from '../components/ConfirmModal';
 import StatusBadge from '../components/StatusBadge';
 import Pagination from '../components/Pagination';
 import OrderDetailModal from '../components/OrderDetailModal';
+import OrderSuppliesModal from '../components/OrderSuppliesModal';
+import CustomerFormModal from '../components/CustomerFormModal';
 import StockDistribution from '../components/StockDistribution';
 import DateInput from '../components/DateInput';
 import { validateDistribution } from '../utils/distribution';
@@ -56,7 +58,7 @@ const statusPillStyle = (status) => ({
   border: `1px solid ${STATUS_COLORS[status]}55`
 });
 
-const EMPTY_QUICK_CLIENT = { name: '', phone: '', email: '' };
+// Alta Rápida de Cliente reutiliza CustomerFormModal (HU12 / HT-01)
 
 // ── Carga de productos del pedido ──
 // Mismo contrato que el servidor (domain/qty.js): mayor a cero, hasta dos decimales, NUMERIC(10,2)
@@ -203,11 +205,11 @@ const Pedidos = () => {
   const [reconcileNotes, setReconcileNotes] = useState('');
   const [savingSecondary, setSavingSecondary] = useState(false);
 
-  // Alta Rápida de Cliente
+  // Consumo explícito de insumos por orden en producción (HU15 B1, solo Admin)
+  const [suppliesTargetOrder, setSuppliesTargetOrder] = useState(null);
+
+  // Alta Rápida de Cliente (modal compartido con Clientes)
   const [showQuickClientModal, setShowQuickClientModal] = useState(false);
-  const [quickClientForm, setQuickClientForm] = useState(EMPTY_QUICK_CLIENT);
-  const [quickClientError, setQuickClientError] = useState('');
-  const [savingQuickClient, setSavingQuickClient] = useState(false);
 
   // Al tipear se disparan varias consultas: solo se aplica la respuesta de la más reciente
   const ordersRequest = useRef(0);
@@ -233,7 +235,7 @@ const Pedidos = () => {
   const fetchAuxData = async () => {
     try {
       const [custRes, prodRes] = await Promise.all([
-        axios.get('/api/customers'),
+        axios.get('/api/customers', { params: { is_active: 'true' } }),
         axios.get('/api/products', { params: { is_active: 'true' } })
       ]);
       setCustomers(custRes.data);
@@ -321,6 +323,14 @@ const Pedidos = () => {
         order_number: data.order_number,
         row_version: data.row_version,
         id_customer: data.id_customer,
+        inactiveCustomer: data.customer_is_active === false ? {
+          id_customer: data.id_customer,
+          name: data.customer_name,
+          last_name: data.customer_last_name,
+          phone: data.customer_phone,
+          email: data.customer_email,
+          is_active: false
+        } : null,
         delivery_date: data.delivery_date ? toInputDate(data.delivery_date) : '',
         original_delivery_date: data.delivery_date ? toInputDate(data.delivery_date) : '',
         observaciones: data.observaciones || '',
@@ -339,7 +349,10 @@ const Pedidos = () => {
   };
 
   const selectedCustomer = orderForm.id_customer
-    ? customers.find(c => String(c.id_customer) === String(orderForm.id_customer)) || null
+    ? (customers.find(c => String(c.id_customer) === String(orderForm.id_customer))
+      || (orderForm.inactiveCustomer && String(orderForm.inactiveCustomer.id_customer) === String(orderForm.id_customer)
+        ? orderForm.inactiveCustomer
+        : null))
     : null;
   const customerTerm = normalizeText(customerSearch);
   const customerResults = customerTerm
@@ -594,13 +607,34 @@ const Pedidos = () => {
 
   // Mensaje final tras un cambio de estado con su efecto sobre el inventario
   const showStatusResult = (data) => {
-    const msg = `${data.message} ${describeStockResult(data)}`.trim();
+    const enterProdHint = isAdmin && data.order?.status === 'en_produccion'
+      ? ' Si fabricás unidades para esta orden, podés declarar los insumos utilizados desde «Registrar consumo de insumos».'
+      : '';
+    const msg = `${data.message} ${describeStockResult(data)}${enterProdHint}`.trim();
     if (data.critical_warnings?.length > 0 || data.short_items?.length > 0) {
       const detail = (data.critical_warnings || []).map(w => `${w.name} (saldo ${formatQty(w.current_stock)})`).join(', ');
       showFlash('warning', detail ? `${msg} Atención: quedaron en stock crítico ${detail}.` : msg, 12000);
     } else {
-      showFlash('success', msg, 8000);
+      showFlash('success', msg, 9000);
     }
+  };
+
+  const handleSuppliesSaved = (data) => {
+    setSuppliesTargetOrder(null);
+    const itemsDesc = (data.consumed_items || [])
+      .map(it => `${formatQty(it.quantity)} ${it.unit} de ${it.name}`)
+      .join(', ');
+    const costText = data.total_cost !== undefined ? ` Costo interno: ${formatMoney(data.total_cost)}.` : '';
+    const baseMsg = `${data.message}${itemsDesc ? ` (${itemsDesc}).` : ''}${costText}`;
+    if (data.critical_supplies?.length > 0) {
+      const crit = data.critical_supplies
+        .map(c => `${c.name} (quedan ${formatQty(c.current_stock)} ${c.unit}, mín. ${formatQty(c.minimum_stock)})`)
+        .join(', ');
+      showFlash('warning', `${baseMsg} Atención: insumos en stock crítico: ${crit}.`, 12000);
+    } else {
+      showFlash('success', baseMsg, 9000);
+    }
+    fetchOrders();
   };
 
   // Errores de una operación de inventario: campos por renglón, versión vencida o entrega bloqueada
@@ -860,31 +894,15 @@ const Pedidos = () => {
     }
   };
 
-  // ── Alta Rápida de Cliente ──
-  const handleSaveQuickClient = async (e) => {
-    e.preventDefault();
-    if (!quickClientForm.name.trim() || !quickClientForm.phone.trim()) {
-      setQuickClientError('El nombre y el teléfono son obligatorios.');
-      return;
-    }
-
-    setSavingQuickClient(true);
-    setQuickClientError('');
-    try {
-      const res = await axios.post('/api/customers', quickClientForm);
-      const newCustomer = res.data.customer;
-      setCustomers(prev => [...prev, newCustomer].sort((a, b) => a.name.localeCompare(b.name)));
-      setOrderForm(prev => ({ ...prev, id_customer: newCustomer.id_customer }));
-      setCustomerSearch('');
-      setShowQuickClientModal(false);
-      setQuickClientForm(EMPTY_QUICK_CLIENT);
-      setOrderFormError('');
-      setOrderFormNotice(res.data.message);
-    } catch (err) {
-      setQuickClientError(err.response?.data?.error || 'Error al registrar el cliente.');
-    } finally {
-      setSavingQuickClient(false);
-    }
+  // ── Alta Rápida de Cliente (modal compartido) ──
+  const handleQuickClientSaved = (data) => {
+    const newCustomer = data.customer;
+    setCustomers(prev => [...prev, newCustomer].sort((a, b) => a.name.localeCompare(b.name)));
+    setOrderForm(prev => ({ ...prev, id_customer: newCustomer.id_customer }));
+    setCustomerSearch('');
+    setShowQuickClientModal(false);
+    setOrderFormError('');
+    setOrderFormNotice(`Cliente "${newCustomer.name}" registrado y seleccionado en la orden.`);
   };
 
   const updateDistribution = (setter, clearErrors) => (id, field, value) => {
@@ -990,6 +1008,7 @@ const Pedidos = () => {
                   const isOverdue = IN_PROGRESS_STATUSES.includes(ord.status) && daysLeft < 0;
                   const pendingTotal = Number(ord.stock_pending_total);
                   const conservedTotal = Number(ord.stock_conserved_total);
+                  const suppliesCount = Number(ord.supplies_consumptions_count || 0);
                   const canRelease = conservedTotal > 0 && NON_ACTIVE_STATUSES.includes(ord.status) && !ord.stock_review_required;
 
                   return (
@@ -1012,6 +1031,7 @@ const Pedidos = () => {
                           {ord.stock_review_required && <span className="stock-tag stock-tag-review">Conciliación pendiente</span>}
                           {pendingTotal > 0 && <span className="stock-tag stock-tag-short">Faltante {formatQty(pendingTotal)}</span>}
                           {conservedTotal > 0 && <span className="stock-tag stock-tag-kept">Conservadas {formatQty(conservedTotal)}</span>}
+                          {suppliesCount > 0 && <span className="stock-tag stock-tag-supplies">Insumos ({suppliesCount})</span>}
                         </div>
                       </td>
                       <td className="col-right">
@@ -1039,6 +1059,15 @@ const Pedidos = () => {
                               title={NEXT_STATUS[ord.status] ? `Cambiar estado (próximo: ${statusLabel(NEXT_STATUS[ord.status])})` : 'Cambiar estado (volver a un estado anterior)'}
                             >
                               <FastForward size={16} />
+                            </button>
+                          )}
+                          {isAdmin && ord.status === 'en_produccion' && (
+                            <button
+                              onClick={() => setSuppliesTargetOrder(ord)}
+                              className="btn-action-icon btn-action-stock"
+                              title="Registrar consumo de insumos"
+                            >
+                              <Layers size={15} />
                             </button>
                           )}
                           {canRelease && (
@@ -1096,7 +1125,7 @@ const Pedidos = () => {
                         <label htmlFor={selectedCustomer ? undefined : 'customer-search'} id="customer-label">Cliente (*) :</label>
                         <button
                           type="button"
-                          onClick={() => { setQuickClientError(''); setShowQuickClientModal(true); }}
+                          onClick={() => setShowQuickClientModal(true)}
                           className="btn-link"
                         >
                           <UserPlus size={14} /> + Nuevo Cliente
@@ -1105,7 +1134,12 @@ const Pedidos = () => {
                       {selectedCustomer ? (
                         <div className="customer-selected" role="group" aria-labelledby="customer-label">
                           <div className="customer-selected-info">
-                            <strong className="customer-name">{selectedCustomer.name} {selectedCustomer.last_name}</strong>
+                            <strong className="customer-name">
+                              {selectedCustomer.name} {selectedCustomer.last_name}
+                              {selectedCustomer.is_active === false && (
+                                <span className="stock-tag stock-tag-review" style={{ marginLeft: '6px' }}>Inactivo</span>
+                              )}
+                            </strong>
                             <span className="customer-contact">{selectedCustomer.phone || selectedCustomer.email || 'Sin contacto'}</span>
                           </div>
                           <button type="button" ref={changeCustomerRef} onClick={handleChangeCustomer} className="action-btn">
@@ -1407,6 +1441,16 @@ const Pedidos = () => {
             orderId={detailOrderId}
             onClose={() => setDetailOrderId(null)}
             onLoadError={(message) => { setDetailOrderId(null); showFlash('error', message); }}
+            onRegisterSupplies={isAdmin ? (ord) => { setDetailOrderId(null); setSuppliesTargetOrder(ord); } : undefined}
+          />
+        )}
+
+        {/* MODAL 9: CONSUMO EXPLÍCITO DE INSUMOS EN PRODUCCIÓN (HU15 B1, ADMIN) */}
+        {suppliesTargetOrder && (
+          <OrderSuppliesModal
+            order={suppliesTargetOrder}
+            onClose={() => setSuppliesTargetOrder(null)}
+            onSaved={handleSuppliesSaved}
           />
         )}
 
@@ -1537,6 +1581,36 @@ const Pedidos = () => {
                           Al avanzar a Producción se afectan al stock las cantidades de cada producto.
                           {conservedLines.length > 0 && ` Se reutilizan sin nuevo descuento las conservadas: ${conservedLines.map(l => `${formatQty(l.target / 100)} ${l.unit} de ${l.name}`).join(', ')}.`}
                           {' '}Si no alcanza el saldo, se pedirá confirmación.
+                          {isAdmin && ' Una vez en producción podrás declarar los insumos utilizados si fabricás unidades para esta orden.'}
+                        </AlertMessage>
+                      </div>
+                    )}
+
+                    {statusAction === 'advance' && next === 'completado' && statusDetail && (
+                      <div className="status-option-note">
+                        <AlertMessage type={(statusDetail.supplies_consumed || []).length === 0 ? 'warning' : 'info'}>
+                          {(statusDetail.supplies_consumed || []).length === 0 ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                              <span>
+                                <strong>Recordatorio de materiales:</strong> si hubo fabricación propia para esta orden, recordá registrar los insumos utilizados antes de completarla (solo administrador). Si el pedido se cubrió con stock existente, unidades conservadas o compra a terceros, podés completar sin registrar consumo.
+                              </span>
+                              {isAdmin && (
+                                <div>
+                                  <button
+                                    type="button"
+                                    className="action-btn"
+                                    onClick={() => { const target = statusTargetOrder; closeStatusModal(); setSuppliesTargetOrder(target); }}
+                                  >
+                                    <Layers size={14} /> Registrar consumo de insumos ahora
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span>
+                              Esta orden registra {statusDetail.supplies_consumed.length} consumo(s) de insumos. Si necesitás agregar consumos parciales adicionales, podés hacerlo antes de completarla.
+                            </span>
+                          )}
                         </AlertMessage>
                       </div>
                     )}
@@ -1994,60 +2068,15 @@ const Pedidos = () => {
           </ConfirmModal>
         )}
 
-        {/* MODAL 8: ALTA RÁPIDA DE CLIENTES */}
+        {/* MODAL 8: ALTA RÁPIDA DE CLIENTES (reutiliza CustomerFormModal) */}
         {showQuickClientModal && (
-          <div className="modal-overlay" style={{ zIndex: 1100 }}>
-            <div className="modal-content modal-sm">
-              <div className="modal-header">
-                <h3 className="modal-title">Alta Rápida de Cliente</h3>
-                <button onClick={() => setShowQuickClientModal(false)} className="close-btn" title="Cerrar">
-                  <X size={20} />
-                </button>
-              </div>
-              <form onSubmit={handleSaveQuickClient} noValidate>
-                <div className="modal-body">
-                  <AlertMessage type="error">{quickClientError}</AlertMessage>
-                  <div className="form-group">
-                    <label>Nombre / Razón Social *</label>
-                    <input
-                      type="text"
-                      className="form-control"
-                      placeholder="Ej: Estudio Creativo"
-                      value={quickClientForm.name}
-                      onChange={(e) => setQuickClientForm({ ...quickClientForm, name: e.target.value })}
-                      autoFocus
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label>Teléfono de Contacto *</label>
-                    <input
-                      type="text"
-                      className="form-control"
-                      placeholder="Ej: +54 9 351 456-7890"
-                      value={quickClientForm.phone}
-                      onChange={(e) => setQuickClientForm({ ...quickClientForm, phone: e.target.value })}
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label>Correo Electrónico (opcional)</label>
-                    <input
-                      type="email"
-                      className="form-control"
-                      placeholder="Ej: contacto@estudiocreativo.com"
-                      value={quickClientForm.email}
-                      onChange={(e) => setQuickClientForm({ ...quickClientForm, email: e.target.value })}
-                    />
-                  </div>
-                </div>
-                <div className="modal-footer">
-                  <button type="button" onClick={() => setShowQuickClientModal(false)} className="btn-secondary">Cancelar</button>
-                  <button type="submit" className="btn-primary" disabled={savingQuickClient}>
-                    {savingQuickClient ? 'Guardando...' : 'Registrar Cliente'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
+          <CustomerFormModal
+            mode="create"
+            quickMode
+            zIndex={1100}
+            onClose={() => setShowQuickClientModal(false)}
+            onSaved={handleQuickClientSaved}
+          />
         )}
       </div>
     </Layout>
