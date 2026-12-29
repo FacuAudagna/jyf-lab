@@ -132,14 +132,14 @@ test('HU17 A: cambio de clave devuelve 400 (no 401) ante clave incorrecta, valid
   });
   assert.equal(oldReset.status, 400);
 
-  // Login con clave vieja rechazado (401); login con clave nueva exitoso (200)
+  // Login con clave vieja rechazado (401); login con clave nueva exitoso (200) usando nombre de usuario
   const badLogin = await h.request('POST', '/api/auth/login', {
-    body: { email: operator.email, password: 'OperInit123' }
+    body: { username: 'Operador Renombrado', password: 'OperInit123' }
   });
   assert.equal(badLogin.status, 401);
 
   const goodLogin = await h.request('POST', '/api/auth/login', {
-    body: { email: operator.email, password: 'OperNueva456' }
+    body: { username: 'operador renombrado', password: 'OperNueva456' }
   });
   assert.equal(goodLogin.status, 200);
   assert.equal(goodLogin.body.user.username, 'Operador Renombrado');
@@ -151,7 +151,7 @@ test('HU17 A: cambio de clave devuelve 400 (no 401) ante clave incorrecta, valid
   });
   assert.equal(okAdmin.status, 200);
   assert.equal((await h.request('POST', '/api/auth/login', {
-    body: { email: admin.email, password: 'AdminNueva789' }
+    body: { username: 'Admin Renombrado', password: 'AdminNueva789' }
   })).status, 200);
 });
 
@@ -174,13 +174,13 @@ test('HU17 A: validación compartida en registro y recuperación por olvido + bl
   assert.equal(weakReset.status, 400);
   assert.equal(weakReset.body.code, 'WEAK_PASSWORD');
 
-  // Mismo token con clave válida -> 200 y login con la nueva clave
+  // Mismo token con clave válida -> 200 y login con la nueva clave usando username
   const validReset = await h.request('POST', '/api/auth/reset-password', {
     body: { token: 'tok-valido-s4', newPassword: 'Recuperada123' }
   });
   assert.equal(validReset.status, 200);
   assert.equal((await h.request('POST', '/api/auth/login', {
-    body: { email: extraUser.email, password: 'Recuperada123' }
+    body: { username: extraUser.username, password: 'Recuperada123' }
   })).status, 200);
 
   // Desactivar cuenta separada: revoca sesión inmediatamente (401) e impide login (403)
@@ -192,6 +192,6 @@ test('HU17 A: validación compartida en registro y recuperación por olvido + bl
     body: { current_password: 'Recuperada123', new_password: 'OtraClave123', confirm_password: 'OtraClave123' }
   })).status, 401);
   assert.equal((await h.request('POST', '/api/auth/login', {
-    body: { email: extraUser.email, password: 'Recuperada123' }
+    body: { username: extraUser.username, password: 'Recuperada123' }
   })).status, 403);
 });

@@ -30,8 +30,13 @@ export default defineConfig([
   },
   // Configuración de herramientas en la raíz (Node, módulos ES)
   {
-    files: ['eslint.config.js', 'vite.config.js'],
-    languageOptions: { globals: globals.node },
+    files: ['eslint.config.js', 'vite.config.js', 'api/**/*.js'],
+    extends: [js.configs.recommended],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      globals: globals.node,
+    },
   },
   // Backend Express y sus pruebas (Node, CommonJS)
   {

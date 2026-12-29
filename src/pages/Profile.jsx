@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import axios from 'axios';
-import { User, Lock, Save, Eye, EyeOff, ShieldCheck } from 'lucide-react';
+import { User, Lock, Save, Eye, EyeOff, ShieldCheck, Mail } from 'lucide-react';
 import Layout from '../components/Layout';
 import AlertMessage from '../components/AlertMessage';
 import { useAuth } from '../context/AuthContext';
@@ -30,6 +30,13 @@ const Profile = () => {
   const [passwordSuccess, setPasswordSuccess] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
 
+  // Formulario 3: Solicitar enlace de cambio de contraseña por correo
+  const [resetEmail, setResetEmail] = useState(user?.email || '');
+  const [saveRecoveryEmail, setSaveRecoveryEmail] = useState(!user?.email);
+  const [resetError, setResetError] = useState('');
+  const [resetSuccess, setResetSuccess] = useState('');
+  const [sendingReset, setSendingReset] = useState(false);
+
   useEffect(() => {
     let active = true;
     axios.get('/api/auth/me')
@@ -37,6 +44,8 @@ const Profile = () => {
         if (!active) return;
         setProfile(res.data.user);
         setUsername(res.data.user.username || '');
+        setResetEmail(res.data.user.email || '');
+        setSaveRecoveryEmail(!res.data.user.email);
         updateUser(res.data.user);
       })
       .catch(() => {})
@@ -114,6 +123,35 @@ const Profile = () => {
     }
   };
 
+  const handleSendPasswordReset = async (e) => {
+    e.preventDefault();
+    setResetError('');
+    setResetSuccess('');
+
+    const trimmedEmail = resetEmail.trim();
+    if (!trimmedEmail) {
+      setResetError('Ingresá un correo electrónico para enviar el enlace de cambio de contraseña.');
+      return;
+    }
+
+    setSendingReset(true);
+    try {
+      const res = await axios.post('/api/auth/password-reset-link', {
+        email: trimmedEmail,
+        save_email: !profile?.email && saveRecoveryEmail
+      });
+      if (res.data.user) {
+        setProfile(res.data.user);
+        updateUser(res.data.user);
+      }
+      setResetSuccess(res.data.message || `Te enviamos un enlace para cambiar tu contraseña a ${trimmedEmail}.`);
+    } catch (err) {
+      setResetError(err.response?.data?.error || 'No se pudo enviar el enlace de cambio de contraseña.');
+    } finally {
+      setSendingReset(false);
+    }
+  };
+
   const roleLabel = profile?.role === 'admin' ? 'Administrador' : 'Operador';
 
   return (
@@ -131,8 +169,8 @@ const Profile = () => {
           ) : (
             <div className="detail-grid">
               <div>
-                <div className="detail-label">Correo electrónico (solo lectura):</div>
-                <div className="detail-value" data-testid="profile-email">{profile?.email || '—'}</div>
+                <div className="detail-label">Correo electrónico (opcional):</div>
+                <div className="detail-value" data-testid="profile-email">{profile?.email || 'Sin correo registrado'}</div>
               </div>
               <div>
                 <div className="detail-label">Rol asignado (solo lectura):</div>
@@ -194,11 +232,12 @@ const Profile = () => {
                   type="email"
                   className="form-control"
                   value={profile?.email || ''}
+                  placeholder="Sin correo registrado"
                   readOnly
                   disabled
                   aria-readonly="true"
                 />
-                <span className="form-hint">Dato de solo lectura (sin edición de correo en esta etapa).</span>
+                <span className="form-hint">Ingresás al sistema con tu nombre de usuario. El correo es opcional.</span>
               </div>
             </div>
 
@@ -299,6 +338,55 @@ const Profile = () => {
               <button type="submit" className="btn-primary" disabled={savingPassword}>
                 <Lock size={16} />
                 {savingPassword ? 'Actualizando...' : 'Actualizar contraseña'}
+              </button>
+            </div>
+          </form>
+        </div>
+
+        {/* Formulario 3: Cambiar contraseña por correo electrónico */}
+        <div className="detail-card" style={{ padding: '20px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '14px' }}>
+            <Mail size={20} color="#38bdf8" />
+            <h3 style={{ margin: 0, fontSize: '16px', color: '#ffffff' }}>Enviar enlace de cambio de contraseña por correo</h3>
+          </div>
+
+          <p className="form-hint" style={{ marginTop: 0, marginBottom: '14px' }}>
+            Si preferís cambiar tu contraseña mediante un enlace seguro (o no recordás la actual), ingresá un correo electrónico donde recibir las instrucciones.
+          </p>
+
+          <form onSubmit={handleSendPasswordReset} noValidate>
+            <AlertMessage type="error" onClose={() => setResetError('')}>{resetError}</AlertMessage>
+            <AlertMessage type="success" onClose={() => setResetSuccess('')}>{resetSuccess}</AlertMessage>
+
+            <div className="form-group">
+              <label htmlFor="profile-reset-email">Correo electrónico destino *</label>
+              <input
+                id="profile-reset-email"
+                type="email"
+                className="form-control"
+                placeholder="ejemplo@correo.com"
+                value={resetEmail}
+                onChange={(e) => setResetEmail(e.target.value)}
+                disabled={sendingReset}
+              />
+            </div>
+
+            {!profile?.email && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: '#cbd5e1', marginBottom: '12px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={saveRecoveryEmail}
+                  onChange={(e) => setSaveRecoveryEmail(e.target.checked)}
+                  disabled={sendingReset}
+                />
+                Guardar este correo en mi cuenta para futuras recuperaciones
+              </label>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '8px' }}>
+              <button type="submit" className="btn-primary" disabled={sendingReset}>
+                <Mail size={16} />
+                {sendingReset ? 'Enviando...' : 'Enviar enlace por correo'}
               </button>
             </div>
           </form>

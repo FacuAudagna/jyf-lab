@@ -2,9 +2,11 @@ import { createContext, useContext, useState, useEffect, useRef, useCallback } f
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 
-// Configurar axios para enviar cookies con cada petición
+// Configurar axios para enviar cookies con cada petición.
+// En mismo dominio (Vercel) o desarrollo local (proxy de Vite) usa rutas relativas '/api/...'.
+// Si el backend se despliega en otro dominio (ej. Cloudflare Pages + Railway), definir VITE_API_URL.
 axios.defaults.withCredentials = true;
-axios.defaults.baseURL = 'http://localhost:3001'; // Ajustar si el backend está en otro puerto
+axios.defaults.baseURL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
 
 // Endpoints donde un 401 es una respuesta esperada y no una sesión caducada
 const AUTH_ENDPOINTS_WITHOUT_EXPIRY = ['/api/auth/login', '/api/auth/me'];
@@ -66,9 +68,9 @@ export const AuthProvider = ({ children }) => {
     checkAuth();
   }, []);
 
-  const login = async (email, password) => {
+  const login = async (username, password) => {
     try {
-      const response = await axios.post('/api/auth/login', { email, password });
+      const response = await axios.post('/api/auth/login', { username, password });
       setUser(response.data.user);
       setSessionExpired(false);
       return { success: true };

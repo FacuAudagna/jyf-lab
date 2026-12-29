@@ -25,3 +25,10 @@ dist-ssr
 
 # Respaldos locales de la base (contienen datos)
 server/backups/
+
+# Variables de entorno y estado local de Vercel
+.env
+.env.*
+!.env.example
+!server/.env.example
+.vercel/

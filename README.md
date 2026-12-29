@@ -1,16 +1,54 @@
-# React + Vite
+# JYF Lab — Sistema de Gestión Integral
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Aplicación web full-stack para la gestión de clientes, catálogo de productos, inventario de insumos, pedidos, control de stock e informes exportables en PDF para el taller **JYF Lab**.
 
-Currently, two official plugins are available:
+## Stack Tecnológico
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **Frontend:** React 19, Vite 8, React Router 7, Axios, Lucide Icons.
+- **Backend:** Node.js, Express 5, PostgreSQL (`pg`), JWT en cookies `HttpOnly`, `bcryptjs`, `pdfkit`, `nodemailer`.
+- **CI/CD y Cloud:** GitHub Actions (CI), Vercel + Neon PostgreSQL (Fase 1 piloto), con migración planificada a Cloudflare Pages + Railway + Neon para producción comercial (Fase 2).
 
-## React Compiler
+## Desarrollo Local
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+### 1. Configurar variables de entorno
+Copiar `server/.env.example` a `server/.env` y completar credenciales de PostgreSQL local y `JWT_SECRET`.
 
-## Expanding the ESLint configuration
+### 2. Instalar dependencias
+```bash
+npm install
+npm --prefix server install
+```
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+### 3. Inicializar base de datos
+```bash
+npm --prefix server run db:init
+```
+
+### 4. Iniciar backend y frontend
+```bash
+# Terminal 1 — API Express (puerto 3001)
+npm --prefix server run dev
+
+# Terminal 2 — Frontend Vite (puerto 5173 con proxy a /api)
+npm run dev
+```
+
+## Calidad y Pruebas
+
+```bash
+# Lint (frontend, api serverless y backend)
+npm run lint
+
+# Build de producción del frontend
+npm run build
+
+# Suite de pruebas de integración del backend (usa base aislada *_test)
+npm --prefix server test
+```
+
+## Documentación
+
+- [Arquitectura General](docs/01-arquitectura-general.md)
+- [Autenticación y Roles](docs/02-autenticacion.md)
+- [Base de Datos](docs/03-base-de-datos.md)
+- [Despliegue Cloud, CI/CD y Plan de Migración (Fase 1 y Fase 2)](docs/12-despliegue-cicd-y-arquitectura-cloud.md)

@@ -11,7 +11,8 @@ const MIGRATIONS = [
   require('./migrations/002_stock_delivery_and_operation_scope'),
   require('./migrations/003_fix_delivered_cycle'),
   require('./migrations/004_order_supplies_consumption'),
-  require('./migrations/005_customers_active_and_email_index')
+  require('./migrations/005_customers_active_and_email_index'),
+  require('./migrations/006_users_optional_email')
 ];
 const MIGRATION_LOCK_KEY = 240003;
 
@@ -50,11 +51,26 @@ module.exports = { runMigrations, MIGRATIONS };
 
 if (require.main === module) {
   require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
+  // Para migraciones en Neon/cloud conviene usar la conexión directa (sin pooler) si está definida
+  if (process.env.DATABASE_URL_UNPOOLED && !process.env.DATABASE_URL) {
+    process.env.DATABASE_URL = process.env.DATABASE_URL_UNPOOLED;
+  }
   const pool = require('./pool');
+  const describeTarget = () => {
+    if (process.env.DATABASE_URL) {
+      try {
+        const parsed = new URL(process.env.DATABASE_URL);
+        return `${parsed.hostname}${parsed.pathname}`;
+      } catch {
+        return 'DATABASE_URL';
+      }
+    }
+    return process.env.DB_NAME || '(sin DB_NAME)';
+  };
   (async () => {
     const client = await pool.connect();
     try {
-      console.log(`Base de datos: ${process.env.DB_NAME}`);
+      console.log(`Base de datos: ${describeTarget()}`);
       const applied = await runMigrations(client, { log: console.log });
       for (const { id, result } of applied) {
         if (result) console.log(`${id}:`, JSON.stringify(result));

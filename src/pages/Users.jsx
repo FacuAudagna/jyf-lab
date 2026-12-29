@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
-import { Search, Ban, RotateCcw, Users as UsersIcon } from 'lucide-react';
+import { Search, Ban, RotateCcw, Users as UsersIcon, KeyRound } from 'lucide-react';
 import Layout from '../components/Layout';
 import AlertMessage from '../components/AlertMessage';
 import ConfirmModal from '../components/ConfirmModal';
@@ -22,6 +22,9 @@ const Users = () => {
 
   const [roleChange, setRoleChange] = useState(null);
   const [statusTarget, setStatusTarget] = useState(null);
+  const [resetTarget, setResetTarget] = useState(null);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetError, setResetError] = useState('');
   const [saving, setSaving] = useState(false);
 
   const fetchUsers = useCallback(async () => {
@@ -42,7 +45,7 @@ const Users = () => {
 
   const term = search.trim().toLowerCase();
   const filteredUsers = term
-    ? users.filter(u => u.username.toLowerCase().includes(term) || u.email.toLowerCase().includes(term))
+    ? users.filter(u => u.username.toLowerCase().includes(term) || (u.email || '').toLowerCase().includes(term))
     : users;
   const { pageItems, paginationProps } = usePagination(filteredUsers, PAGE_SIZE);
 
@@ -73,6 +76,32 @@ const Users = () => {
     } finally {
       setSaving(false);
       setStatusTarget(null);
+    }
+  };
+
+  const openResetModal = (u) => {
+    setResetTarget(u);
+    setResetEmail(u.email || '');
+    setResetError('');
+  };
+
+  const handleConfirmSendReset = async () => {
+    const trimmed = resetEmail.trim();
+    if (!trimmed) {
+      setResetError('Ingresá un correo electrónico para enviar el enlace.');
+      return;
+    }
+    setSaving(true);
+    setResetError('');
+    try {
+      const res = await axios.post(`/api/users/${resetTarget.id_user}/send-password-reset`, { email: trimmed });
+      showFlash('success', res.data.message);
+      setResetTarget(null);
+      setResetEmail('');
+    } catch (err) {
+      setResetError(err.response?.data?.error || 'No se pudo enviar el enlace de cambio de contraseña.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -127,11 +156,13 @@ const Users = () => {
                         {u.username}
                         {isSelf && <span className="cell-subtitle"> (vos)</span>}
                       </td>
-                      <td data-label="Email">{u.email}</td>
+                      <td data-label="Email" className={!u.email ? 'cell-muted' : undefined}>
+                        {u.email || 'Sin correo'}
+                      </td>
                       <td data-label="Alta" className="nowrap">{formatDate(u.created_at)}</td>
                       <td data-label="Cuenta">
                         <span className={`pill ${u.is_verified ? 'pill-active' : 'pill-warning'}`}>
-                          {u.is_verified ? 'Verificada' : 'Sin verificar'}
+                          {!u.email && u.is_verified ? 'Activa (sin correo)' : u.is_verified ? 'Verificada' : 'Sin verificar'}
                         </span>
                       </td>
                       <td data-label="Acceso">
@@ -155,17 +186,26 @@ const Users = () => {
                         )}
                       </td>
                       <td className="col-right">
-                        {!isSelf && (
-                          u.is_active ? (
-                            <button onClick={() => setStatusTarget(u)} className="btn-action-icon btn-action-cancel" title="Deshabilitar acceso">
-                              <Ban size={15} />
-                            </button>
-                          ) : (
-                            <button onClick={() => setStatusTarget(u)} className="btn-action-icon btn-action-activate" title="Habilitar acceso">
-                              <RotateCcw size={15} />
-                            </button>
-                          )
-                        )}
+                        <div className="actions-cell">
+                          <button
+                            onClick={() => openResetModal(u)}
+                            className="btn-action-icon"
+                            title="Enviar enlace para cambiar contraseña por correo"
+                          >
+                            <KeyRound size={15} />
+                          </button>
+                          {!isSelf && (
+                            u.is_active ? (
+                              <button onClick={() => setStatusTarget(u)} className="btn-action-icon btn-action-cancel" title="Deshabilitar acceso">
+                                <Ban size={15} />
+                              </button>
+                            ) : (
+                              <button onClick={() => setStatusTarget(u)} className="btn-action-icon btn-action-activate" title="Habilitar acceso">
+                                <RotateCcw size={15} />
+                              </button>
+                            )
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -213,6 +253,34 @@ const Users = () => {
             ) : (
               <p><strong>{statusTarget.username}</strong> podrá volver a iniciar sesión con su contraseña.</p>
             )}
+          </ConfirmModal>
+        )}
+        {resetTarget && (
+          <ConfirmModal
+            title="Enviar enlace de cambio de contraseña"
+            confirmLabel="Enviar enlace"
+            loading={saving}
+            onConfirm={handleConfirmSendReset}
+            onCancel={() => { setResetTarget(null); setResetError(''); }}
+          >
+            <p>
+              Ingresá el correo electrónico donde enviar el enlace para cambiar la contraseña de{' '}
+              <strong>{resetTarget.username}</strong>:
+            </p>
+            {resetError && <AlertMessage type="error" onClose={() => setResetError('')}>{resetError}</AlertMessage>}
+            <div className="form-group" style={{ marginTop: '10px', marginBottom: 0 }}>
+              <label htmlFor="admin-reset-email">Correo electrónico *</label>
+              <input
+                id="admin-reset-email"
+                type="email"
+                className="form-control"
+                placeholder="ejemplo@correo.com"
+                value={resetEmail}
+                onChange={(e) => setResetEmail(e.target.value)}
+                disabled={saving}
+              />
+              <span className="form-hint">El enlace será válido durante 1 hora.</span>
+            </div>
           </ConfirmModal>
         )}
       </div>

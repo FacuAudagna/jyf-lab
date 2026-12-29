@@ -13,11 +13,33 @@ const reportsRoutes = require('./routes/reports');
 
 const app = express();
 
+// Detrás de Vercel, Railway o Render el tráfico llega vía reverse proxy HTTPS
+app.set('trust proxy', 1);
+
+const normalizeOrigin = (value) => value.trim().replace(/\/+$/, '');
+
+const allowedOrigins = new Set(
+  (process.env.FRONTEND_URL || 'http://localhost:5173')
+    .split(',')
+    .map(normalizeOrigin)
+    .filter(Boolean)
+);
+
+if (process.env.VERCEL_URL) {
+  allowedOrigins.add(`https://${normalizeOrigin(process.env.VERCEL_URL)}`);
+}
+
 // Middlewares
 app.use(express.json());
 app.use(cookieParser());
 app.use(cors({
-  origin: 'http://localhost:5173', // Frontend URL
+  origin(origin, callback) {
+    // Permitir peticiones sin header Origin (mismo origen, pruebas, healthchecks)
+    if (!origin || allowedOrigins.has(normalizeOrigin(origin))) {
+      return callback(null, true);
+    }
+    return callback(new Error(`Origen CORS no permitido: ${origin}`));
+  },
   credentials: true // Para poder recibir cookies (como el token JWT)
 }));
 

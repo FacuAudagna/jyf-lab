@@ -106,7 +106,7 @@ router.get('/:report/pdf', verifyToken, resolveReport, async (req, res) => {
       hu: def.hu,
       filterLabels: result.filter_labels,
       generatedAt: result.generated_at,
-      issuer: issuer.rows[0]?.username || req.user.email,
+      issuer: issuer.rows[0]?.username || req.user.username || req.user.email || 'Usuario',
       summaryLabels: result.summary_labels,
       columns: def.pdfColumns,
       rows: result.rows.map(def.pdfRow),

@@ -5,7 +5,7 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE TABLE users (
     id_user SERIAL PRIMARY KEY,
     username VARCHAR(100) UNIQUE NOT NULL,
-    email VARCHAR(150) UNIQUE NOT NULL,
+    email VARCHAR(150) UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
     role VARCHAR(30) DEFAULT 'operador', -- Ej: 'admin', 'operador'
     is_active BOOLEAN DEFAULT TRUE,
@@ -15,6 +15,9 @@ CREATE TABLE users (
     reset_token_expires TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+CREATE UNIQUE INDEX idx_users_email_lower
+  ON users (LOWER(BTRIM(email)))
+  WHERE email IS NOT NULL AND BTRIM(email) <> '';
 
 -- 1. Tabla de Clientes
 CREATE TABLE customers (
@@ -227,4 +230,5 @@ VALUES ('001_stock_allocation', 'Afectación de stock por orden, faltantes, cons
        ('002_stock_delivery_and_operation_scope', 'Unidades entregadas por renglón, alcance de operaciones idempotentes y renglones históricos repetidos'),
        ('003_fix_delivered_cycle', 'Corrige unidades entregadas heredadas de un ciclo anterior tras reactivar directamente en Completado'),
        ('004_order_supplies_consumption', 'Agrega auditoría de consumo de insumos por orden (usuario, fecha, operación y nota) e índice por orden'),
-       ('005_customers_active_and_email_index', 'Agrega vigencia lógica (is_active), updated_at e índice único normalizado de email en clientes');
+       ('005_customers_active_and_email_index', 'Agrega vigencia lógica (is_active), updated_at e índice único normalizado de email en clientes'),
+       ('006_users_optional_email', 'Permite correo opcional (NULL) en usuarios y agrega índice único normalizado para emails no vacíos');

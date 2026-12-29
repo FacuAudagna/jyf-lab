@@ -44,7 +44,8 @@ test('La 002 se aplica sobre la 001, marca unidades entregadas y es idempotente'
     '002_stock_delivery_and_operation_scope',
     '003_fix_delivered_cycle',
     '004_order_supplies_consumption',
-    '005_customers_active_and_email_index'
+    '005_customers_active_and_email_index',
+    '006_users_optional_email'
   ]);
   assert.equal(applied[0].result.lines_marked_delivered, 1);
   assert.equal(applied[1].result.lines_corrected, 0);

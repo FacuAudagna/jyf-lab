@@ -78,7 +78,8 @@ test('La migración se aplica una vez, preserva datos y es idempotente', async (
     '002_stock_delivery_and_operation_scope',
     '003_fix_delivered_cycle',
     '004_order_supplies_consumption',
-    '005_customers_active_and_email_index'
+    '005_customers_active_and_email_index',
+    '006_users_optional_email'
   ]);
   assert.deepEqual(first[0].result.reconstructed, ['ORD-00001']);
   assert.deepEqual(first[0].result.review.sort(), ['ORD-00002', 'ORD-00003']);
@@ -103,7 +104,7 @@ test('Base nueva desde schema.sql equivale a la migrada y no tiene migraciones p
   await recreateSchema(NEW_DB);
   const pending = await migrate(NEW_DB);
   assert.equal(pending.length, 0);
-  for (const table of ['customers', 'products', 'orders', 'order_supplies', 'product_stock_movements', 'order_stock_lines', 'order_stock_events', 'stock_operations']) {
+  for (const table of ['users', 'customers', 'products', 'orders', 'order_supplies', 'product_stock_movements', 'order_stock_lines', 'order_stock_events', 'stock_operations']) {
     const fresh = await withClient(NEW_DB, (c) => columns(c, table));
     const migrated = await withClient(TEST_DB, (c) => columns(c, table));
     assert.deepEqual(fresh, migrated, `columnas de ${table}`);

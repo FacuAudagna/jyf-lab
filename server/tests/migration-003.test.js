@@ -72,7 +72,8 @@ test('Una base ya migrada con la 002 anterior se corrige con la 003 sin tocar sa
   assert.deepEqual(applied.map(a => a.id), [
     '003_fix_delivered_cycle',
     '004_order_supplies_consumption',
-    '005_customers_active_and_email_index'
+    '005_customers_active_and_email_index',
+    '006_users_optional_email'
   ]);
   assert.deepEqual(applied[0].result, { lines_corrected: 1, orders: ['ORD-00001'] });
   assert.equal((await migrate(TEST_DB)).length, 0);
@@ -122,7 +123,8 @@ test('Conciliación pendiente con el mismo historial: el ciclo nuevo no queda co
     '002_stock_delivery_and_operation_scope',
     '003_fix_delivered_cycle',
     '004_order_supplies_consumption',
-    '005_customers_active_and_email_index'
+    '005_customers_active_and_email_index',
+    '006_users_optional_email'
   ]);
   const admin = await h.createUser('admin', 'admin_c5');
   const operator = await h.createUser('operador', 'operador_c5b');

@@ -1,0 +1,13 @@
+# Archivos que no deben subirse a los despliegues de Vercel
+.git
+.github
+.agents
+.gemini
+docs
+PREPARACION_DEFENSA.md
+server/.env
+server/backups
+server/tests
+server/db/defensa_catalog_data.js
+server/db/restore_defensa_pp3.js
+server/db/seed_defensa_pp3.js

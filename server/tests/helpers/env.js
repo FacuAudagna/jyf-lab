@@ -20,6 +20,10 @@ const assertTestDatabase = (name) => {
 };
 
 assertTestDatabase(TEST_DB);
+// Evita que una DATABASE_URL exportada en el entorno apunte las pruebas a una base en la nube
+process.env.DATABASE_URL = '';
+process.env.DATABASE_URL_UNPOOLED = '';
+process.env.DB_SSL = 'false';
 process.env.DB_NAME = TEST_DB;
 process.env.JWT_SECRET = 'jwt-secret-solo-para-pruebas-automatizadas';
 process.env.NODE_ENV = 'test';

@@ -37,7 +37,8 @@ test('Duplicados: migración idempotente, conciliación por renglón y ciclo com
     '002_stock_delivery_and_operation_scope',
     '003_fix_delivered_cycle',
     '004_order_supplies_consumption',
-    '005_customers_active_and_email_index'
+    '005_customers_active_and_email_index',
+    '006_users_optional_email'
   ]);
   assert.deepEqual(first[0].result.review.sort(), ['ORD-00001', 'ORD-00002']);
   assert.equal((await migrate(TEST_DB)).length, 0);

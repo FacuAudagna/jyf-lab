@@ -7,7 +7,7 @@ La aplicación utiliza PostgreSQL como motor de base de datos relacional. La int
 El archivo raíz `schema.sql` es la única fuente de la verdad para la estructura de la base de datos.
 Actualmente cuenta con las siguientes tablas:
 
-1. **`users`**: Administra los usuarios del sistema (operadores, administradores). Gestiona credenciales, roles y acceso.
+1. **`users`**: Administra los usuarios del sistema (operadores, administradores). El acceso se realiza por `username` (único, obligatorio); `email` es opcional (`NULL` permitido) y cuenta con índice único normalizado `idx_users_email_lower` sobre correos no vacíos. Gestiona credenciales, roles, estado (`is_active`) y tokens de verificación/recuperación.
 2. **`customers`**: Base de clientes del laboratorio (módulo completo HU12 / HT-01). Soporta campos flexibles vía `preferences JSONB` (conservando claves existentes como `tipo`, además de `favorite_products` y `notes`), baja lógica (`is_active BOOLEAN NOT NULL DEFAULT TRUE`), última actualización (`updated_at`) e índice único normalizado `idx_customers_email_lower` sobre `LOWER(BTRIM(email))` cuando el correo no es nulo/vacío (permitiendo teléfonos compartidos).
 3. **`supplies`**: Control de stock e inventario de materias primas e insumos de producción.
 4. **`products`**: Catálogo de productos finales comercializables (Banners, Tarjetas, Folletos, Talonarios, Vinilos) con stock actual, stock mínimo y precio de venta.
@@ -26,13 +26,14 @@ Actualmente cuenta con las siguientes tablas:
 
 ## Migraciones
 
-Las bases existentes se actualizan con `cd server && npm run migrate` (`server/db/migrate.js`, transaccional e idempotente). Antes de migrar una base con datos se debe crear un respaldo (`pg_dump -F c`). Los scripts `setup_sprint3.js`, `setup_sprint4.js` y `setup_stock_movements.js` son históricos: `setup_sprint4.js` además inserta datos de ejemplo, por lo que no debe usarse como migración. Una base nueva se crea con `schema.sql`, que ya incluye las migraciones `001` a `005`:
+Las bases existentes se actualizan con `cd server && npm run migrate` (`server/db/migrate.js`, transaccional e idempotente). Para inicializar una base cloud vacía desde cero también existe `npm --prefix server run db:init` (`server/db/setup_cloud.js`). Antes de migrar una base con datos se debe crear un respaldo (`pg_dump -F c`). Los scripts `setup_sprint3.js`, `setup_sprint4.js` y `setup_stock_movements.js` son históricos: `setup_sprint4.js` además inserta datos de ejemplo, por lo que no debe usarse como migración. Una base nueva se crea con `schema.sql`, que ya incluye las migraciones `001` a `006`:
 
 - `001_stock_allocation`: afectación de stock por orden, faltantes, conservación, auditoría e idempotencia.
 - `002_stock_delivery_and_operation_scope`: unidades entregadas por renglón, alcance de operaciones idempotentes y renglones históricos repetidos.
 - `003_fix_delivered_cycle`: corrige unidades entregadas heredadas de un ciclo anterior tras reactivar directamente en Completado.
 - `004_order_supplies_consumption`: agrega `created_by`, `created_at`, `operation_key`, `notes` e índice por orden en `order_supplies` (HU15 B1).
 - `005_customers_active_and_email_index`: agrega `is_active`, `updated_at`, índice de listado por vigencia/nombre e índice único normalizado `idx_customers_email_lower` en `customers` (HU12 / HT-01). Antes de crear el índice único verifica duplicados preexistentes y, si los detecta, los reporta sin borrar ni fusionar registros.
+- `006_users_optional_email`: quita `NOT NULL` de `users.email`, normaliza cadenas vacías a `NULL` y crea el índice único normalizado `idx_users_email_lower` sobre correos no vacíos (acceso por nombre de usuario con correo opcional).
 
 La sesión de PostgreSQL usa la zona `America/Argentina/Buenos_Aires` (`server/db/pool.js`).
 
@@ -41,12 +42,9 @@ La sesión de PostgreSQL usa la zona `America/Argentina/Buenos_Aires` (`server/d
 Ubicado en `server/db/pool.js`, se configura un Pool de conexiones.
 Se usa un **Pool** en lugar de un cliente (Client) único porque Express atiende peticiones de forma asíncrona y concurrente. El Pool mantiene múltiples conexiones abiertas y las reutiliza, optimizando drásticamente los recursos y la velocidad de respuesta.
 
-Requiere las siguientes variables de entorno en el archivo `server/.env`:
-- `DB_USER`
-- `DB_PASSWORD`
-- `DB_HOST`
-- `DB_PORT`
-- `DB_NAME`
+Requiere configurar en `server/.env` (o variables de entorno en la nube):
+- **Nube (Neon / Railway / Supabase):** `DATABASE_URL` (SSL automático) y opcionalmente `DB_POOL_MAX`.
+- **Desarrollo local:** `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, `DB_NAME`.
 
 ## Creación de Usuarios
 
