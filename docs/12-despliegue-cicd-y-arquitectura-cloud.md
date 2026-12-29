@@ -121,12 +121,12 @@ Archivo: `.github/workflows/ci.yml`
 Se ejecuta automáticamente en cada `push` y `pull_request` hacia `main` con dos trabajos en paralelo:
 
 1. **`lint-and-build`**:
-   * Instala dependencias de raíz y de `server/` con `npm ci`.
+   * Instala dependencias de raíz (`npm install --no-audit --no-fund`, compatible con dependencias opcionales multiplataforma de Vite 8) y de `server/` (`npm --prefix server ci`).
    * Ejecuta `npm run lint` (ESLint cubre `src/`, `api/` y `server/`).
    * Ejecuta `npm run build` (verifica que el bundle de Vite compile sin errores).
 2. **`backend-tests`**:
    * Levanta un contenedor limpio de **PostgreSQL 16** (`postgres:16-alpine`).
-   * Ejecuta la suite completa `npm --prefix server test` (creación de `schema.sql`, migraciones 001–005, pruebas de stock, informes, PDFs y seguridad).
+   * Ejecuta la suite completa `npm --prefix server test` (creación de `schema.sql`, migraciones 001–006, pruebas de autenticación por usuario/correo opcional, stock, informes, PDFs y seguridad).
 
 ### Despliegue Continuo (CD) — Vercel
 Al conectar el repositorio de GitHub a Vercel:
